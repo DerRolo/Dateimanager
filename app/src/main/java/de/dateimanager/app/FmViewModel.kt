@@ -595,12 +595,12 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         if (section == Section.Browse) reload()
     }
 
-    fun setTrashDays(d: Int) {
+    fun updateTrashDays(d: Int) {
         trashDays = d
         prefs.edit().putInt("trash_days", d).apply()
     }
 
-    fun setSwipeLists(v: Boolean) {
+    fun updateSwipeLists(v: Boolean) {
         swipeLists = v
         prefs.edit().putBoolean("swipe_lists", v).apply()
     }

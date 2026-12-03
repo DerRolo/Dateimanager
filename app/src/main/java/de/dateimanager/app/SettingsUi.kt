@@ -90,7 +90,7 @@ fun SettingsScreen(vm: FmViewModel) {
         )
 
         SettingsHeader("Bedienung")
-        SwitchRow(Icons.Default.Swipe, "Wischen in Listen", "→ Favorit · ← Papierkorb", vm.swipeLists) { vm.setSwipeLists(it) }
+        SwitchRow(Icons.Default.Swipe, "Wischen in Listen", "→ Favorit · ← Papierkorb", vm.swipeLists) { vm.updateSwipeLists(it) }
         SwitchRow(Icons.Default.Visibility, "Schnellansicht", "PDF, Office und Text in der App", vm.pdfQuick) { vm.togglePdfQuick() }
         SwitchRow(Icons.Default.PlayCircle, "Musik & Videos in der App", null, vm.playInApp) { vm.togglePlayInApp() }
         SwitchRow(Icons.Default.VisibilityOff, "Versteckte Dateien zeigen", "Namen mit Punkt am Anfang", vm.showHidden) { vm.setHidden(it) }
@@ -100,7 +100,7 @@ fun SettingsScreen(vm: FmViewModel) {
         ChipLine(
             options = days.map { if (it == 0) "Nie" else "$it Tage" },
             selected = days.indexOf(vm.trashDays)
-        ) { i -> vm.setTrashDays(days[i]) }
+        ) { i -> vm.updateTrashDays(days[i]) }
 
         SettingsHeader("Ausmisten")
         SwitchRow(Icons.Default.Videocam, "Videos mit durchgehen", null, s.withVideos) { s.setVideos(it) }
