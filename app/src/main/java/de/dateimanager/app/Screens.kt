@@ -218,7 +218,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            Column {
+            if (!(vm.section == Section.Sort && vm.sorter.started && vm.sorter.fullscreen)) Column {
                 when {
                     selMode -> TopAppBar(
                         title = { Text("${vm.selected.size} ausgewählt") },

@@ -23,6 +23,13 @@ Reiter **Ausmisten**: Bilder einzeln als Karte.
 - **Quelle**: WhatsApp empfangen / gesendet, andere Messenger, Kamera, Screenshots, Downloads.
   (WhatsApp legt Bilder nicht nach Chats getrennt ab – eine Zuordnung pro Chat ist darum nicht möglich.)
 - Favoriten und gesperrte Dateien gelten automatisch als „behalten“.
+- Erster Start über **„Ausmisten starten“**: alle Bilder werden einmal geprüft (App gesperrt, mit Restzeit, pausierbar).
+  Danach nur noch neue Bilder – die aber mit allen alten verglichen werden.
+- **Vollbild** (Symbol links oben): blendet Kopfzeile, Reiter und Systemleisten aus. Zurück-Taste beendet das Vollbild.
+
+## Schnelles Laden
+Listen (Kürzlich, Bilder, Musik, Ordner, Ausmisten …) werden zwischengespeichert: beim Öffnen sofort sichtbar,
+die aktuelle Liste lädt still im Hintergrund nach.
 - Einstellungen → „Beim Öffnen der App“ → **Ausmisten**, wenn die App direkt damit starten soll.
 
 Regeln für Weiterentwicklung: siehe `AI_RULES.md`.

@@ -373,8 +373,20 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         val asz = advSize
         val aa = advAge
         val vaultOpen = vaultUnlocked
+        // Zwischenspeicher: letzte Liste sofort zeigen, frische Liste still nachladen
+        val key = listKey(s, d, q, hidden)
+        val mem = if (key != null) ListCache.peek(key) else null
+        if (mem != null) items = mem
         job = viewModelScope.launch {
-            loading = true
+            var shown = mem != null
+            if (!shown && key != null && s != Section.Browse) {
+                val disk = withContext(Dispatchers.IO) { ListCache.get(app.filesDir, key) }
+                if (disk != null) {
+                    items = disk
+                    shown = true
+                }
+            }
+            loading = !shown
             if ((s == Section.Browse && q.isNotEmpty()) || s == Section.Search) delay(300)
             if (s == Section.Storage) {
                 storage = withContext(Dispatchers.IO) { Fs.storageStats(app, rs) }
@@ -397,10 +409,23 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                         else -> Fs.media(app, s)
                     }
                 }
-                items = res
+                if (res != items) items = res
+                if (key != null) {
+                    val disk = s != Section.Browse
+                    withContext(Dispatchers.IO) { ListCache.put(app.filesDir, key, res, disk) }
+                }
             }
             loading = false
         }
+    }
+
+    /** Welche Listen zwischengespeichert werden (null = immer frisch laden). */
+    private fun listKey(s: Section, d: File?, q: String, hidden: Boolean): String? = when (s) {
+        Section.Browse -> if (d != null && q.isEmpty()) "dir:" + d.path + ":" + hidden else null
+        Section.Recent, Section.Images, Section.Videos, Section.Music, Section.Recordings, Section.Docs,
+        Section.Downloads, Section.Screenshots, Section.Archives, Section.Messenger, Section.Largest,
+        Section.Other -> s.name
+        else -> null
     }
 
     // ---------- Navigation ----------
@@ -466,10 +491,11 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun canBack(): Boolean =
         selected.isNotEmpty() || searching || albumDir != null || canGoUp() ||
-            !section.inTabs
+            !section.inTabs || (section == Section.Sort && sorter.fullscreen)
 
     fun back() {
         when {
+            section == Section.Sort && sorter.fullscreen -> sorter.updateFullscreen(false)
             selected.isNotEmpty() -> selected = emptySet()
             searching -> closeSearch()
             albumDir != null -> albumDir = null

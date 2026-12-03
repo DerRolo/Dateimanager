@@ -91,6 +91,8 @@ class Sorter(
 
     companion object {
         /** Wenige Hintergrund-Threads mit niedriger Priorität, damit die Oberfläche flüssig bleibt. */
+        /** Ab so vielen ungeprüften Bildern wird die App während der Prüfung gesperrt. */
+        private const val BLOCK_MIN = 150
         private val WORKERS = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 3)
         private val bg: CoroutineDispatcher = Executors.newFixedThreadPool(WORKERS) { r ->
             Thread({
@@ -133,6 +135,38 @@ class Sorter(
     var canUndo by mutableStateOf(false)
         private set
 
+    /** Erst nach "Ausmisten starten" wird geladen und geprüft. */
+    var started by mutableStateOf(prefs.getBoolean("sort_started", false))
+        private set
+    var fullscreen by mutableStateOf(prefs.getBoolean("sort_full", false))
+        private set
+    /** Große Prüfung läuft: App wird mit Fortschrittsanzeige gesperrt. */
+    var blocking by mutableStateOf(false)
+        private set
+    /** Noch nicht geprüfte Bilder (z. B. nach "Pausieren"). */
+    var unchecked by mutableStateOf(0)
+        private set
+    var etaText by mutableStateOf("")
+        private set
+    private var userPaused = false
+
+    fun start() {
+        started = true
+        prefs.edit().putBoolean("sort_started", true).apply()
+        userPaused = false
+        open()
+    }
+
+    fun pause() {
+        userPaused = true
+        job?.cancel()
+    }
+
+    fun updateFullscreen(v: Boolean) {
+        fullscreen = v
+        prefs.edit().putBoolean("sort_full", v).apply()
+    }
+
     // ---------- Einstellungen ----------
 
     var withVideos by mutableStateOf(prefs.getBoolean("sort_videos", false))
@@ -149,6 +183,7 @@ class Sorter(
     fun setVideos(v: Boolean) {
         withVideos = v
         prefs.edit().putBoolean("sort_videos", v).apply()
+        items = emptyList()
         restart()
     }
 
@@ -297,11 +332,27 @@ class Sorter(
         return cache?.get(p)
     }
 
-    /** Lädt die Bildliste und prüft nur neue/geänderte Bilder. Läuft die Prüfung schon, passiert nichts. */
+    /**
+     * Lädt die Bildliste und prüft nur neue/geänderte Bilder (die aber mit allen alten verglichen werden).
+     * Zuerst wird die zuletzt gespeicherte Liste gezeigt, damit man sofort loslegen kann.
+     */
     fun open() {
+        if (!started) return
         if (job?.isActive == true) return
         val videos = withVideos
+        val key = if (videos) "ausmisten_videos" else "ausmisten"
         job = scope.launch {
+            if (items.isEmpty()) {
+                val cached = withContext(bg) {
+                    if (cache == null) cache = ConcurrentHashMap(Analyzer.load(cacheFile))
+                    ListCache.get(app.filesDir, key)
+                }
+                if (cached != null) {
+                    items = cached
+                    infoTick++
+                    recompute()
+                }
+            }
             loading = items.isEmpty()
             val list = withContext(bg) {
                 if (cache == null) cache = ConcurrentHashMap(Analyzer.load(cacheFile))
@@ -309,18 +360,29 @@ class Sorter(
                 l.addAll(Fs.media(app, Section.Images))
                 if (videos) l.addAll(Fs.media(app, Section.Videos))
                 l.sortByDescending { it.modified }
+                ListCache.put(app.filesDir, key, l)
                 l
             }
-            items = list
+            val changed = list != items
+            if (changed) items = list
             loading = false
             infoTick++
-            recompute()
-            analyzeMissing()
+            if (changed) recompute()
+            if (userPaused) {
+                val c = cache
+                val all = items
+                unchecked = if (c == null) 0 else withContext(bg) {
+                    all.count { f -> f.kind() == Kind.Image && fresh(c[f.path], f) == null }
+                }
+            } else {
+                analyzeMissing()
+            }
         }
     }
 
-    /** Neu laden erzwingen (z. B. Videos ein/aus). */
+    /** Neu laden und prüfen (z. B. "Weiter prüfen" oder Videos ein/aus). */
     fun restart() {
+        userPaused = false
         job?.cancel()
         job = null
         open()
@@ -334,8 +396,13 @@ class Sorter(
         }
         if (todo.isEmpty()) {
             progressText = ""
+            unchecked = 0
             return
         }
+        unchecked = todo.size
+        blocking = todo.size >= BLOCK_MIN
+        etaText = ""
+        val t0 = SystemClock.uptimeMillis()
         val step = maxOf(500, todo.size / 4)
         var done = 0
         var sinceSave = 0
@@ -358,6 +425,11 @@ class Sorter(
                     lastUi = now
                     progress = done.toFloat() / todo.size
                     progressText = "Bilder werden geprüft … $done von ${todo.size} (wird gespeichert)"
+                    unchecked = todo.size - done
+                    if (done >= 48) {
+                        val restSec = ((now - t0).toDouble() / done * (todo.size - done) / 1000.0).toLong()
+                        etaText = "noch ca. " + (if (restSec < 60) "$restSec s" else "${restSec / 60} min")
+                    }
                     infoTick++
                 }
                 // Zwischenstand sichern: nach einem Abbruch geht es hier weiter
@@ -372,6 +444,9 @@ class Sorter(
             }
         } finally {
             progressText = ""
+            etaText = ""
+            blocking = false
+            unchecked = todo.size - done
             withContext(NonCancellable) { saveCache() }
         }
         infoTick++
@@ -471,7 +546,7 @@ class Sorter(
                 if (g.size < 2) continue
                 val keep = g.maxWithOrNull(
                     compareBy<Int>(
-                        { if (excluded(sim[it].path)) 1 else 0 },
+                        { if (excluded(sim[it].path) || verdicts[sim[it].path] == SortVerdict.Keep) 1 else 0 },
                         { simInfo[it].pixels },
                         { if (SortSource.of(sim[it].path) == SortSource.Camera) 1 else 0 },
                         { sim[it].size }

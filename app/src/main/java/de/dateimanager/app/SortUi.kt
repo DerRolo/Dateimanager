@@ -1,5 +1,8 @@
 package de.dateimanager.app
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -72,6 +75,22 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -103,6 +122,11 @@ private fun modeIcon(m: SortMode): ImageVector = when (m) {
 @Composable
 fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit) {
     val s = vm.sorter
+    if (!s.started) {
+        SortIntro(s)
+        return
+    }
+    FullscreenEffect(s.fullscreen)
     val scope = rememberCoroutineScope()
     var bulk by remember { mutableStateOf<List<FileItem>?>(null) }
     var area by remember { mutableStateOf(IntSize.Zero) }
@@ -132,11 +156,36 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
     }
 
     Column(Modifier.fillMaxSize()) {
+        if (s.fullscreen) {
+            // Vollbild: nur eine schmale Zeile mit Zähler und Ausgang
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    s.mode.label + " · " + deck.size,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (s.progressText.isNotEmpty()) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.size(8.dp))
+                }
+                IconButton(onClick = { s.updateFullscreen(false) }) {
+                    Icon(Icons.Default.FullscreenExit, "Vollbild beenden")
+                }
+            }
+        } else {
         // Modus: Vorschläge / Alle offen / Später / Behalten
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            FilledTonalIconButton(onClick = { s.updateFullscreen(true) }) {
+                Icon(Icons.Default.Fullscreen, "Vollbild")
+            }
             for (m in SortMode.values()) {
                 FilterChip(
                     selected = s.mode == m,
@@ -200,6 +249,19 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        } else if (s.unchecked > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${s.unchecked} Bilder noch nicht geprüft",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { s.restart() }) { Text("Weiter prüfen") }
+            }
         } else if (s.deletedCount > 0) {
             Text(
                 "${s.deletedCount} weg · ${Fs.formatSize(s.freedBytes)} frei",
@@ -208,10 +270,13 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
             )
         }
+        } // Ende Kopfbereich
 
         // Kartenstapel
         Box(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).onSizeChanged { area = it }
+            Modifier.weight(1f).fillMaxWidth()
+                .padding(horizontal = if (s.fullscreen) 4.dp else 16.dp, vertical = if (s.fullscreen) 2.dp else 8.dp)
+                .onSizeChanged { area = it }
         ) {
             if (top == null) {
                 EmptyDeck(s)
@@ -303,6 +368,8 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
             RoundAction(Icons.Default.Check, "Behalten", 72.dp, SORT_GREEN, top != null) { act(SortAction.Keep) }
         }
     }
+
+    if (s.blocking || (s.loading && s.items.isEmpty())) BlockingDialog(s)
 
     val b = bulk
     if (b != null) {
@@ -542,6 +609,142 @@ private fun BulkDeleteDialog(
                         Icon(Icons.Default.Delete, null)
                         Spacer(Modifier.size(6.dp))
                         Text("In Papierkorb")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Systemleisten (Uhr, Navigation) im Vollbild ausblenden; Wischen vom Rand zeigt sie kurz. */
+@Composable
+private fun FullscreenEffect(on: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(on) {
+        val act = view.context.findActivity()
+        val ctl = act?.window?.let { WindowCompat.getInsetsController(it, view) }
+        if (on && ctl != null) {
+            ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctl.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { ctl?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/** Startbildschirm: erklärt kurz die Gesten und startet die erste Prüfung. */
+@Composable
+private fun SortIntro(s: Sorter) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Default.Style, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(88.dp))
+        Spacer(Modifier.size(12.dp))
+        Text("Ausmisten", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.size(20.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            IntroGesture(Icons.AutoMirrored.Filled.ArrowBack, "Weg", SORT_RED)
+            IntroGesture(Icons.Default.ArrowUpward, "Später", SORT_AMBER)
+            IntroGesture(Icons.AutoMirrored.Filled.ArrowForward, "Behalten", SORT_GREEN)
+        }
+        Spacer(Modifier.size(24.dp))
+        Text(
+            "Beim ersten Start werden alle Bilder einmal geprüft. Das kann einige Minuten dauern – " +
+                "die App ist solange gesperrt. Danach werden nur neue Bilder geprüft und mit allen alten verglichen.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.size(24.dp))
+        Button(
+            onClick = { s.start() },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        ) {
+            Icon(Icons.Default.PlayArrow, null)
+            Spacer(Modifier.size(8.dp))
+            Text("Ausmisten starten", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun IntroGesture(icon: ImageVector, label: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(64.dp).clip(CircleShape).background(color),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, label, tint = Color.White, modifier = Modifier.size(32.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** Sperre während der großen Prüfung: Fortschritt, Restzeit, Bildschirm bleibt an. */
+@Composable
+private fun BlockingDialog(s: Sorter) {
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+    ) {
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(
+                Modifier.fillMaxWidth().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Style, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    if (s.loading) "Bilder werden gesucht …" else "Bilder werden geprüft",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    "Beim ersten Mal dauert das einige Minuten. Danach geht es schnell – nur neue Bilder werden geprüft.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.size(16.dp))
+                if (s.loading || s.progressText.isEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.size(6.dp))
+                    Text("${(s.progress * 100).toInt()} %  ·  ${s.etaText}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        s.progressText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    "Bildschirm bleibt an. Der Fortschritt wird laufend gespeichert.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                if (!s.loading) {
+                    TextButton(onClick = { s.pause() }, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Pausieren")
                     }
                 }
             }
