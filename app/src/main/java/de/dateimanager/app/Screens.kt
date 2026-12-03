@@ -377,6 +377,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                                         }
                                     }
                                 }
+                                TopStatus(vm)
                                 var more by remember { mutableStateOf(false) }
                                 Box {
                                     IconButton(onClick = { more = true }) {

@@ -399,14 +399,19 @@ class Sorter(
                 }
             }
             loading = items.isEmpty()
-            val list = withContext(bg) {
-                if (cache == null) cache = ConcurrentHashMap(Analyzer.load(cacheFile))
-                val l = ArrayList<FileItem>()
-                l.addAll(Fs.media(app, Section.Images))
-                if (videos) l.addAll(Fs.media(app, Section.Videos))
-                l.sortByDescending { it.modified }
-                ListCache.put(app.filesDir, key, l)
-                l
+            val loadTask = BgTasks.start("Ausmisten: Bildliste aktualisieren")
+            val list = try {
+                withContext(bg) {
+                    if (cache == null) cache = ConcurrentHashMap(Analyzer.load(cacheFile))
+                    val l = ArrayList<FileItem>()
+                    l.addAll(Fs.media(app, Section.Images))
+                    if (videos) l.addAll(Fs.media(app, Section.Videos))
+                    l.sortByDescending { it.modified }
+                    ListCache.put(app.filesDir, key, l)
+                    l
+                }
+            } finally {
+                BgTasks.end(loadTask)
             }
             val changed = list != items
             if (changed) items = list
@@ -446,6 +451,7 @@ class Sorter(
         }
         unchecked = todo.size
         blocking = todo.size >= BLOCK_MIN
+        val task = BgTasks.start("Ausmisten: Bilder prüfen")
         etaText = ""
         val t0 = SystemClock.uptimeMillis()
         val step = maxOf(500, todo.size / 4)
@@ -471,6 +477,7 @@ class Sorter(
                     progress = done.toFloat() / todo.size
                     progressText = "Bilder werden geprüft … $done von ${todo.size} (wird gespeichert)"
                     unchecked = todo.size - done
+                    BgTasks.update(task, "$done von ${todo.size} $etaText", done.toFloat() / todo.size)
                     if (done >= 48) {
                         val restSec = ((now - t0).toDouble() / done * (todo.size - done) / 1000.0).toLong()
                         etaText = "noch ca. " + (if (restSec < 60) "$restSec s" else "${restSec / 60} min")
@@ -488,6 +495,7 @@ class Sorter(
                 }
             }
         } finally {
+            BgTasks.end(task)
             progressText = ""
             etaText = ""
             blocking = false
@@ -520,8 +528,13 @@ class Sorter(
         val list = items
         val c = cache ?: return
         val o = SortOpts(useDark, useDup, useBlur, useShots)
-        suggestions = withContext(bg) { compute(list, c, o) }
-        suggestionsReady = true
+        val task = BgTasks.start("Ausmisten: Vorschläge berechnen")
+        try {
+            suggestions = withContext(bg) { compute(list, c, o) }
+            suggestionsReady = true
+        } finally {
+            BgTasks.end(task)
+        }
     }
 
     private fun compute(list: List<FileItem>, inf: Map<String, ImgInfo>, o: SortOpts): Map<String, Suggestion> {

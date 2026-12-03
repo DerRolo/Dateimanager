@@ -91,6 +91,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.LaunchedEffect
+import coil.request.ImageRequest
+import coil.size.Scale
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -134,6 +138,11 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
     val top = deck.firstOrNull()
     val next = deck.getOrNull(1)
     val motion = remember(top?.path) { CardMotion() }
+    val ctx = LocalContext.current
+    val ahead = deck.drop(1).take(4).map { it.path }
+    LaunchedEffect(ahead, area) {
+        if (area.width > 0) for (p in ahead) loader.enqueue(cardRequest(ctx, p, area))
+    }
 
     val act: (SortAction) -> Unit = act@{ a ->
         val t = top ?: return@act
@@ -280,7 +289,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
         ) {
             if (top == null) {
                 EmptyDeck(s)
-            } else {
+            } else if (area.width > 0 && area.height > 0) {
                 if (next != null) {
                     key(next.path) {
                         SortCard(
@@ -292,7 +301,8 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                                 scaleY = 0.94f
                                 alpha = 0.55f
                             },
-                            onPreview = {}
+                            onPreview = {},
+                            px = area
                         )
                     }
                 }
@@ -349,8 +359,9 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                                 )
                             },
                         onPreview = onPreview,
-                        stampX = motion.x.value / (w * 0.3f),
-                        stampY = -motion.y.value / (h * 0.2f)
+                        px = area,
+                        stampX = { motion.x.value / (w * 0.3f) },
+                        stampY = { -motion.y.value / (h * 0.2f) }
                     )
                 }
             }
@@ -387,14 +398,17 @@ private fun SortCard(
     loader: ImageLoader,
     modifier: Modifier,
     onPreview: (String) -> Unit,
-    stampX: Float = 0f,
-    stampY: Float = 0f
+    px: IntSize,
+    stampX: () -> Float = { 0f },
+    stampY: () -> Float = { 0f }
 ) {
+    val ctx = LocalContext.current
     val sug = s.activeSuggestion(f.path)
     val info = s.info(f.path)
+    val req = remember(f.path, px) { cardRequest(ctx, f.path, px) }
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF111111))) {
         AsyncImage(
-            model = File(f.path),
+            model = req,
             imageLoader = loader,
             contentDescription = f.name,
             contentScale = ContentScale.Fit,
@@ -466,16 +480,15 @@ private fun SortCard(
             )
         }
 
-        Stamp("BEHALTEN", SORT_GREEN, stampX)
-        Stamp("WEG", SORT_RED, -stampX)
-        Stamp("SPÄTER", SORT_AMBER, stampY)
+        Stamp("BEHALTEN", SORT_GREEN) { stampX() }
+        Stamp("WEG", SORT_RED) { -stampX() }
+        Stamp("SPÄTER", SORT_AMBER) { stampY() }
     }
 }
 
 @Composable
-private fun BoxScope.Stamp(text: String, color: Color, strength: Float) {
-    val a = strength.coerceIn(0f, 1f)
-    if (a <= 0.02f) return
+private fun BoxScope.Stamp(text: String, color: Color, strength: () -> Float) {
+    // Stärke wird nur beim Zeichnen gelesen: Ziehen löst keinen Neuaufbau des Bildschirms aus
     Text(
         text,
         color = color,
@@ -483,7 +496,7 @@ private fun BoxScope.Stamp(text: String, color: Color, strength: Float) {
         fontWeight = FontWeight.Bold,
         modifier = Modifier.align(Alignment.Center)
             .graphicsLayer {
-                alpha = a
+                alpha = strength().coerceIn(0f, 1f)
                 rotationZ = -12f
             }
             .border(4.dp, color, RoundedCornerShape(12.dp))
@@ -751,3 +764,12 @@ private fun BlockingDialog(s: Sorter) {
         }
     }
 }
+
+/** Gleiche Anfrage für Anzeige und Vorladen (gleicher Cache-Schlüssel), Größe begrenzt. */
+private fun cardRequest(ctx: Context, path: String, px: IntSize): ImageRequest =
+    ImageRequest.Builder(ctx)
+        .data(File(path))
+        .size(px.width.coerceIn(1, 1600), px.height.coerceIn(1, 1600))
+        .scale(Scale.FIT)
+        .crossfade(false)
+        .build()

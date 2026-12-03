@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HangWatch.start(applicationContext)
         granted = hasAccess()
         if (savedInstanceState == null) handleIntent(intent)
         setContent {

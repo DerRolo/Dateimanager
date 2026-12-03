@@ -41,3 +41,8 @@ Einstellungen → **Update** (darunter die installierte Version). Tippen = jetzt
 - Beim Start wird automatisch gesucht (höchstens alle 6 Stunden, abschaltbar).
 - Quelle sind die GitHub-Releases, die der Build-Workflow bei jedem Push anlegt (Repo muss öffentlich sein).
 - Beim ersten Mal fragt Android, ob die App Updates installieren darf („Aus dieser Quelle zulassen“).
+
+## Kopfzeile: Version & Glocke
+- **V.xx** oben rechts = installierte Version. Antippen = sofort nach Updates suchen (Pop-up mit neuer Version oder „Du hast die neueste Version“).
+- **Glocke**: zeigt alle laufenden Hintergrundprozesse mit Fortschritt; roter blinkender Punkt = es läuft etwas.
+- **Hänger-Protokoll** (in der Glocke): hängt die Oberfläche länger als 2,5 s, wird festgehalten, woran sie gerade arbeitet. Über „Teilen“ verschicken – damit lässt sich die Ursache genau finden.

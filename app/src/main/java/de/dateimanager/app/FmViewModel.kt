@@ -351,7 +351,14 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         val days = trashDays
         if (days > 0) {
             val rs = roots
-            viewModelScope.launch(Dispatchers.IO) { Trash.purge(rs, days) }
+            viewModelScope.launch(Dispatchers.IO) {
+                val t = BgTasks.start("Papierkorb aufräumen")
+                try {
+                    Trash.purge(rs, days)
+                } finally {
+                    BgTasks.end(t)
+                }
+            }
         }
     }
 
@@ -387,6 +394,8 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             loading = !shown
+            val task = BgTasks.start(s.title + " laden")
+            try {
             if ((s == Section.Browse && q.isNotEmpty()) || s == Section.Search) delay(300)
             if (s == Section.Storage) {
                 storage = withContext(Dispatchers.IO) { Fs.storageStats(app, rs) }
@@ -414,6 +423,9 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                     val disk = s != Section.Browse
                     withContext(Dispatchers.IO) { ListCache.put(app.filesDir, key, res, disk) }
                 }
+            }
+            } finally {
+                BgTasks.end(task)
             }
             loading = false
         }

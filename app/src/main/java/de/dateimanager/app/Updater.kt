@@ -214,7 +214,12 @@ class UpdateManager(
         lastAttempt = System.currentTimeMillis()
         status = "Suche nach Updates …"
         scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { Updater.fetch(repo) } }
+            val task = BgTasks.start("Nach Updates suchen")
+            val res = try {
+                withContext(Dispatchers.IO) { runCatching { Updater.fetch(repo) } }
+            } finally {
+                BgTasks.end(task)
+            }
             checking = false
             res.onSuccess { list ->
                 releases = list
@@ -275,6 +280,8 @@ class UpdateManager(
         downloading = r
         progress = 0f
         job = scope.launch {
+            val task = BgTasks.start("Update herunterladen: Version ${r.version}")
+            try {
             val dir = File(app.cacheDir, "updates")
             val dest = File(dir, "Dateimanager-v${r.version}.apk")
             val res = withContext(Dispatchers.IO) {
@@ -289,6 +296,9 @@ class UpdateManager(
             if (wasCancelled) return@launch
             res.onSuccess { startInstall(dest) }
                 .onFailure { e -> toast("Download fehlgeschlagen" + (e.message?.let { ": $it" } ?: "")) }
+            } finally {
+                BgTasks.end(task)
+            }
         }
     }
 
