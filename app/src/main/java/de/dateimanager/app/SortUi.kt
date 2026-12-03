@@ -514,13 +514,13 @@ private fun EmptyDeck(s: Sorter) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (s.loading) {
+        if (s.loading || !s.view.ready) {
             CircularProgressIndicator()
             Spacer(Modifier.size(12.dp))
             Text("Bilder werden geladen …")
             return@Column
         }
-        val checking = s.progressText.isNotEmpty()
+        val checking = s.progressText.isNotEmpty() || !s.suggestionsReady
         Icon(Icons.Default.CheckCircle, null, tint = SORT_GREEN, modifier = Modifier.size(80.dp))
         Spacer(Modifier.size(12.dp))
         Text(

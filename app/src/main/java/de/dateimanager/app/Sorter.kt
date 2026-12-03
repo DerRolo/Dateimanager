@@ -4,9 +4,9 @@ import android.app.Application
 import android.content.SharedPreferences
 import android.os.Process
 import android.os.SystemClock
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +17,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -119,7 +120,7 @@ class Sorter(
     private var hidden by mutableStateOf<Set<String>>(emptySet())
     private var front by mutableStateOf<String?>(null)
 
-    var mode by mutableStateOf(SortMode.Suggest)
+    var mode by mutableStateOf(SortMode.Open)
     var source by mutableStateOf(SortSource.All)
     var reason by mutableStateOf<SortReason?>(null)
     var loading by mutableStateOf(false)
@@ -212,115 +213,159 @@ class Sorter(
     }
 
     // ---------- Abgeleitete Listen ----------
+    // Alles wird in EINEM Durchlauf im Hintergrund berechnet (snapshotFlow + Default-Thread).
+    // Die Oberfläche liest nur das fertige Ergebnis "view" – nie Schleifen über 10.000 Bilder auf dem Haupt-Thread.
 
     /** Favoriten und gesperrte Dateien gelten automatisch als "behalten". */
     fun excluded(p: String): Boolean = marks.isLocked(p) || p in marks.favorites
 
-    private val alive: Set<String> by derivedStateOf { items.mapTo(HashSet()) { it.path } }
+    private val sourceCache = ConcurrentHashMap<String, SortSource>()
 
-    private val sources: Map<String, SortSource> by derivedStateOf {
-        val m = HashMap<String, SortSource>()
-        for (f in items) m[f.path] = SortSource.of(f.path)
-        m
-    }
+    fun sourceOf(p: String): SortSource = sourceCache.getOrPut(p) { SortSource.of(p) }
 
-    fun sourceOf(p: String): SortSource = sources[p] ?: SortSource.of(p)
+    /** Ergebnis für die Oberfläche. */
+    class SortView(
+        val deck: List<FileItem>,
+        val counts: Map<SortMode, Int>,
+        val reasonCounts: Map<SortReason, Int>,
+        val sourceCounts: Map<SortSource, Int>,
+        val alive: Set<String>,
+        val ready: Boolean
+    )
+
+    var view by mutableStateOf(SortView(emptyList(), emptyMap(), emptyMap(), emptyMap(), emptySet(), false))
+        private set
+
+    val deck: List<FileItem> get() = view.deck
+    val counts: Map<SortMode, Int> get() = view.counts
+    val reasonCounts: Map<SortReason, Int> get() = view.reasonCounts
+    val sourceCounts: Map<SortSource, Int> get() = view.sourceCounts
+
+    /** Vorschläge sind berechnet (vorher nicht "Keine Vorschläge" anzeigen). */
+    var suggestionsReady by mutableStateOf(false)
+        private set
 
     /** Vorschlag nur, solange das zu behaltende Partnerbild noch existiert (nie alle Kopien löschen). */
     fun activeSuggestion(p: String): Suggestion? {
         val s = suggestions[p] ?: return null
         val partner = s.partner
-        if (partner != null && (partner !in alive || partner in hidden)) return null
+        if (partner != null && (partner !in view.alive || partner in hidden)) return null
         return s
     }
 
-    private val visible: List<FileItem> by derivedStateOf {
-        val h = hidden
-        val src = source
-        items.filter { it.path !in h && (src == SortSource.All || sourceOf(it.path) == src) }
-    }
+    private class SortInputs(
+        val items: List<FileItem>,
+        val verdicts: Map<String, SortVerdict>,
+        val sugg: Map<String, Suggestion>,
+        val hidden: Set<String>,
+        val front: String?,
+        val mode: SortMode,
+        val source: SortSource,
+        val reason: SortReason?,
+        val fav: Set<String>,
+        val locked: Set<String>
+    )
 
-    val counts: Map<SortMode, Int> by derivedStateOf {
-        val v = verdicts
+    private fun buildView(i: SortInputs): SortView {
+        val alive = HashSet<String>(i.items.size * 2)
+        for (f in i.items) alive.add(f.path)
+        val lockedPrefixes = i.locked.map { "$it/" }
+        fun excl(p: String): Boolean {
+            if (p in i.fav || p in i.locked) return true
+            for (l in lockedPrefixes) if (p.startsWith(l)) return true
+            return false
+        }
+        fun act(p: String): Suggestion? {
+            val s = i.sugg[p] ?: return null
+            val pt = s.partner
+            if (pt != null && (pt !in alive || pt in i.hidden)) return null
+            return s
+        }
         var sug = 0
         var open = 0
         var later = 0
         var kept = 0
-        for (f in visible) {
-            when (v[f.path]) {
-                SortVerdict.Keep -> kept++
-                SortVerdict.Later -> later++
-                null -> if (!excluded(f.path)) {
+        var allOpen = 0
+        val reasonCounts = HashMap<SortReason, Int>()
+        val sourceCounts = HashMap<SortSource, Int>()
+        val openList = ArrayList<FileItem>()
+        val sugList = ArrayList<Pair<FileItem, Suggestion>>()
+        val byPath = HashMap<String, FileItem>()
+        for (f in i.items) {
+            val p = f.path
+            if (p in i.hidden) continue
+            val src = sourceOf(p)
+            val v = i.verdicts[p]
+            val ex = v == null && excl(p)
+            if (v == null && !ex) {
+                sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                allOpen++
+            }
+            if (i.source != SortSource.All && src != i.source) continue
+            when (v) {
+                SortVerdict.Keep -> {
+                    kept++
+                    byPath[p] = f
+                }
+                SortVerdict.Later -> {
+                    later++
+                    byPath[p] = f
+                }
+                null -> if (!ex) {
                     open++
-                    if (activeSuggestion(f.path) != null) sug++
+                    openList.add(f)
+                    val sg = act(p)
+                    if (sg != null) {
+                        sug++
+                        reasonCounts[sg.reason] = (reasonCounts[sg.reason] ?: 0) + 1
+                        if (i.reason == null || sg.reason == i.reason) sugList.add(Pair(f, sg))
+                    }
                 }
             }
         }
-        mapOf(SortMode.Suggest to sug, SortMode.Open to open, SortMode.Later to later, SortMode.Kept to kept)
-    }
-
-    val reasonCounts: Map<SortReason, Int> by derivedStateOf {
-        val out = LinkedHashMap<SortReason, Int>()
-        val v = verdicts
-        for (f in visible) {
-            if (v[f.path] != null || excluded(f.path)) continue
-            val s = activeSuggestion(f.path) ?: continue
-            out[s.reason] = (out[s.reason] ?: 0) + 1
-        }
-        out
-    }
-
-    val sourceCounts: Map<SortSource, Int> by derivedStateOf {
-        val out = HashMap<SortSource, Int>()
-        val v = verdicts
-        val h = hidden
-        var all = 0
-        for (f in items) {
-            if (f.path in h || v[f.path] != null || excluded(f.path)) continue
-            val s = sourceOf(f.path)
-            out[s] = (out[s] ?: 0) + 1
-            all++
-        }
-        out[SortSource.All] = all
-        out
-    }
-
-    /** Der Kartenstapel für den gewählten Modus. */
-    val deck: List<FileItem> by derivedStateOf {
-        val v = verdicts
-        val list: List<FileItem> = when (mode) {
-            SortMode.Suggest -> {
-                val r = reason
-                visible.filter { f ->
-                    if (v[f.path] != null || excluded(f.path)) {
-                        false
-                    } else {
-                        val s = activeSuggestion(f.path)
-                        s != null && (r == null || s.reason == r)
-                    }
-                }.sortedWith(
-                    compareBy<FileItem>(
-                        { activeSuggestion(it.path)?.reason?.ordinal ?: 99 },
-                        { activeSuggestion(it.path)?.partner ?: "" },
-                        { -it.modified }
-                    )
+        sourceCounts[SortSource.All] = allOpen
+        val list: List<FileItem> = when (i.mode) {
+            SortMode.Suggest -> sugList.sortedWith(
+                compareBy<Pair<FileItem, Suggestion>>(
+                    { it.second.reason.ordinal },
+                    { it.second.partner ?: "" },
+                    { -it.first.modified }
                 )
-            }
-            SortMode.Open -> visible.filter { v[it.path] == null && !excluded(it.path) }
+            ).map { it.first }
+            SortMode.Open -> openList
             SortMode.Later, SortMode.Kept -> {
-                val want = if (mode == SortMode.Later) SortVerdict.Later else SortVerdict.Keep
-                val byPath = visible.associateBy { it.path }
-                v.entries.filter { it.value == want }.mapNotNull { byPath[it.key] }
+                val want = if (i.mode == SortMode.Later) SortVerdict.Later else SortVerdict.Keep
+                val out = ArrayList<FileItem>()
+                for ((k, v) in i.verdicts) if (v == want) byPath[k]?.let { out.add(it) }
+                out
             }
         }
-        val fr = front
+        val fr = i.front
         val idx = if (fr == null) -1 else list.indexOfFirst { it.path == fr }
-        if (idx > 0) {
+        val deck = if (idx > 0) {
             val m = list.toMutableList()
             m.add(0, m.removeAt(idx))
             m
         } else {
             list
+        }
+        val counts = mapOf(
+            SortMode.Suggest to sug, SortMode.Open to open, SortMode.Later to later, SortMode.Kept to kept
+        )
+        return SortView(deck, counts, reasonCounts, sourceCounts, alive, true)
+    }
+
+    init {
+        // Neu berechnen, sobald sich eine Eingabe ändert; veraltete Berechnungen werden abgebrochen.
+        scope.launch {
+            snapshotFlow {
+                SortInputs(
+                    items, verdicts, suggestions, hidden, front, mode, source, reason,
+                    marks.favorites, marks.locked
+                )
+            }.collectLatest { inp ->
+                view = withContext(Dispatchers.Default) { buildView(inp) }
+            }
         }
     }
 
@@ -476,6 +521,7 @@ class Sorter(
         val c = cache ?: return
         val o = SortOpts(useDark, useDup, useBlur, useShots)
         suggestions = withContext(bg) { compute(list, c, o) }
+        suggestionsReady = true
     }
 
     private fun compute(list: List<FileItem>, inf: Map<String, ImgInfo>, o: SortOpts): Map<String, Suggestion> {
