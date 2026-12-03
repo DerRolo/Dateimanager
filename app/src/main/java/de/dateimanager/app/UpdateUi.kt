@@ -78,7 +78,7 @@ fun UpdateSettings(u: UpdateManager) {
             Button(onClick = { u.install(avail) }) { Text("Installieren") }
         }
     }
-    SwitchRow(Icons.Default.Update, "Beim Start nach Updates suchen", "Höchstens alle 6 Stunden", u.autoCheck) {
+    SwitchRow(Icons.Default.Update, "Beim Start nach Updates suchen", "Bei jedem App-Start im Hintergrund", u.autoCheck) {
         u.updateAutoCheck(it)
     }
     Row(

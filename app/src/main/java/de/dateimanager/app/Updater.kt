@@ -187,11 +187,18 @@ class UpdateManager(
         prefs.edit().putBoolean("upd_auto", v).apply()
     }
 
-    /** Beim App-Start: höchstens alle 6 Stunden, nach Fehlern frühestens nach 10 Minuten erneut. */
+    private var firstRun = true
+
+    /**
+     * Bei jedem App-Start im Hintergrund suchen. Beim Zurückkehren in die laufende App
+     * höchstens alle 3 Stunden; nach einem Versuch frühestens nach 10 Minuten erneut.
+     */
     fun autoCheckIfDue() {
         if (!autoCheck || repo.isBlank()) return
         val now = System.currentTimeMillis()
-        if (now - lastCheck < 6 * 3_600_000L || now - lastAttempt < 10 * 60_000L) return
+        if (lastAttempt > 0L && now - lastAttempt < 10 * 60_000L) return
+        if (!firstRun && now - lastCheck < 3 * 3_600_000L) return
+        firstRun = false
         check(false)
     }
 

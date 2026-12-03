@@ -88,6 +88,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -376,8 +379,27 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                                 }
                                 var more by remember { mutableStateOf(false) }
                                 Box {
-                                    IconButton(onClick = { more = true }) { Icon(Icons.Default.MoreVert, "Mehr") }
+                                    IconButton(onClick = { more = true }) {
+                                        Box {
+                                            Icon(Icons.Default.MoreVert, "Mehr")
+                                            // Grüner Punkt: Update verfügbar
+                                            if (vm.updates.available != null) {
+                                                Box(
+                                                    Modifier.align(Alignment.TopEnd).size(9.dp)
+                                                        .background(Color(0xFF43A047), CircleShape)
+                                                )
+                                            }
+                                        }
+                                    }
                                     DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                        val upd = vm.updates.available
+                                        if (upd != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Update auf Version ${upd.version}", color = Color(0xFF43A047)) },
+                                                leadingIcon = { Icon(Icons.Default.SystemUpdate, null, tint = Color(0xFF43A047)) },
+                                                onClick = { vm.updates.prompt = upd; more = false }
+                                            )
+                                        }
                                         if (inTrash) {
                                             DropdownMenuItem(text = { Text("Papierkorb leeren") }, onClick = {
                                                 dialog = Dlg.EmptyTrash; more = false
