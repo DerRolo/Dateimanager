@@ -40,7 +40,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -128,12 +131,15 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
     val hasSub = vm.hasSub(vm.section)
     val dupMode = hasSub && vm.subMode == SubMode.Dupes
     val headerOn = headerNeeded(vm)
-    val swipeOn = !selMode && !inTrash && vm.section != Section.Vault
-    val tabs = remember { Section.values().filter { it.inTabs } }
+    val swipeOn = vm.swipeLists && !selMode && !inTrash && vm.section != Section.Vault
+    val tabs = vm.tabs
+    val noTools = vm.section == Section.Storage || vm.section == Section.More || vm.section == Section.Cloud ||
+        vm.section == Section.Sort || vm.section == Section.Settings
     var dialog by remember { mutableStateOf<Dlg?>(null) }
     var pdfPath by rememberSaveable { mutableStateOf<String?>(null) }
     var docPath by rememberSaveable { mutableStateOf<String?>(null) }
     var imagePreviewPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortPreviewPath by rememberSaveable { mutableStateOf<String?>(null) }
     val loader = remember { ImageLoader.Builder(ctx).components { add(VideoFrameDecoder.Factory()) }.build() }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
@@ -324,8 +330,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                             }
                             else -> vm.section.title
                         }
-                        val showTools = vm.section != Section.Storage && vm.section != Section.More && vm.section != Section.Cloud &&
-                            !(vm.section == Section.Vault && !vm.vaultUnlocked) && !dupMode
+                        val showTools = !noTools && !(vm.section == Section.Vault && !vm.vaultUnlocked) && !dupMode
                         TopAppBar(
                             title = {
                                 Text(
@@ -344,9 +349,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                                 }
                             },
                             actions = {
-                                if (vm.section != Section.Storage && vm.section != Section.More && vm.section != Section.Cloud &&
-                                    vm.section != Section.Search && !(vm.section == Section.Vault && !vm.vaultUnlocked)
-                                ) {
+                                if (!noTools && vm.section != Section.Search && !(vm.section == Section.Vault && !vm.vaultUnlocked)) {
                                     IconButton(onClick = { vm.openSearch() }) { Icon(Icons.Default.Search, "Suchen") }
                                 }
                                 if (showTools) {
@@ -389,27 +392,28 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                                                 onClick = { vm.cycleTrashDays(); more = false }
                                             )
                                         } else if (vm.section == Section.Vault) {
-                                            DropdownMenuItem(text = { Text("Tresor sperren") }, onClick = {
+                                            DropdownMenuItem(text = { Text("Tresor sperren") }, leadingIcon = { Icon(Icons.Default.Lock, null) }, onClick = {
                                                 vm.lockVault(); more = false
                                             })
-                                        } else {
-                                            DropdownMenuItem(
-                                                text = { Text(if (vm.pdfQuick) "Schnellansicht (PDF, Office, Text): an" else "Schnellansicht (PDF, Office, Text): aus") },
-                                                onClick = { vm.togglePdfQuick(); more = false }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(if (vm.playInApp) "Musik & Videos in der App abspielen: an" else "Musik & Videos in der App abspielen: aus") },
-                                                onClick = { vm.togglePlayInApp(); more = false }
-                                            )
+                                        } else if (vm.section == Section.Browse) {
                                             DropdownMenuItem(
                                                 text = { Text(if (vm.showHidden) "Versteckte Dateien ausblenden" else "Versteckte Dateien anzeigen") },
+                                                leadingIcon = { Icon(if (vm.showHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) },
                                                 onClick = { vm.toggleHidden(); more = false }
                                             )
-                                            DropdownMenuItem(text = { Text("Papierkorb") }, onClick = {
+                                        }
+                                        // Überall gleich: Papierkorb, Einstellungen, Aktualisieren
+                                        if (!inTrash) {
+                                            DropdownMenuItem(text = { Text("Papierkorb") }, leadingIcon = { Icon(Icons.Default.Delete, null) }, onClick = {
                                                 vm.selectSection(Section.Trash); more = false
                                             })
                                         }
-                                        DropdownMenuItem(text = { Text("Aktualisieren") }, onClick = {
+                                        if (vm.section != Section.Settings) {
+                                            DropdownMenuItem(text = { Text("Einstellungen") }, leadingIcon = { Icon(Icons.Default.Settings, null) }, onClick = {
+                                                vm.selectSection(Section.Settings); more = false
+                                            })
+                                        }
+                                        DropdownMenuItem(text = { Text("Aktualisieren") }, leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = {
                                             vm.reload(); more = false
                                         })
                                     }
@@ -419,9 +423,17 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
                     }
                 }
                 if (!selMode && !special) {
-                    ScrollableTabRow(selectedTabIndex = tabs.indexOf(vm.section).coerceAtLeast(0), edgePadding = 8.dp) {
+                    // Ausgeblendeter Reiter (über "Mehr" geöffnet): "Mehr" markieren
+                    val ti = tabs.indexOf(vm.section)
+                    val tabIndex = if (ti >= 0) ti else tabs.indexOf(Section.More).coerceAtLeast(0)
+                    ScrollableTabRow(selectedTabIndex = tabIndex, edgePadding = 8.dp) {
                         tabs.forEach { s ->
-                            Tab(selected = vm.section == s, onClick = { vm.selectSection(s) }, text = { Text(s.title) })
+                            Tab(
+                                selected = vm.section == s,
+                                onClick = { vm.selectSection(s) },
+                                text = { Text(s.title, maxLines = 1) },
+                                icon = { Icon(sectionIcon(s), null) }
+                            )
                         }
                     }
                 }
@@ -461,7 +473,11 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
             if (vm.section == Section.Storage) {
                 StorageScreen(vm)
             } else if (vm.section == Section.More) {
-                MoreScreen { sec, f -> if (f != null) vm.openOther(f, Section.More) else vm.selectSection(sec) }
+                MoreScreen(vm.hiddenTabs) { sec, f -> if (f != null) vm.openOther(f) else vm.selectSection(sec) }
+            } else if (vm.section == Section.Sort) {
+                SortScreen(vm, loader) { p -> sortPreviewPath = p }
+            } else if (vm.section == Section.Settings) {
+                SettingsScreen(vm)
             } else if (vm.section == Section.Vault && !vm.vaultUnlocked) {
                 VaultGate(vm)
             } else if (vm.section == Section.Cloud) {
@@ -777,20 +793,27 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
         PlayerSheet(vm.player) { playerSheet = false }
     }
 
+    // Bildbetrachter: durch alle Bilder der aktuellen Liste wischen
     val imagePath = imagePreviewPath
     if (imagePath != null) {
-        BackHandler { imagePreviewPath = null }
-        Dialog(onDismissRequest = { imagePreviewPath = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Surface(Modifier.fillMaxSize(), color = Color.Black) {
-                Box(Modifier.fillMaxSize()) {
-                    AsyncImage(model = File(imagePath), contentDescription = File(imagePath).name, modifier = Modifier.fillMaxSize())
-                    Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { imagePreviewPath = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = Color.White) }
-                        Text(File(imagePath).name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+        val imagePaths = remember(entries) { entries.filter { it.kind() == Kind.Image }.map { it.path } }
+        ImageViewer(
+            paths = imagePaths,
+            start = imagePath,
+            loader = loader,
+            onClose = { imagePreviewPath = null },
+            isFav = { it in vm.marks.favorites },
+            onShare = { Fs.share(ctx, listOf(File(it))) },
+            onFav = { vm.swipeFavorite(it) },
+            onTrash = { p ->
+                vm.swipeTrash(p) { tp -> showUndo("In den Papierkorb verschoben") { vm.undoTrash(tp) } }
             }
-        }
+        )
+    }
+
+    val sortPath = sortPreviewPath
+    if (sortPath != null) {
+        ImageViewer(paths = listOf(sortPath), start = sortPath, loader = loader, onClose = { sortPreviewPath = null })
     }
 
     val docp = docPath

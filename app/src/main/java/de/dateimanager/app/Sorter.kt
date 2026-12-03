@@ -1,0 +1,607 @@
+package de.dateimanager.app
+
+import android.app.Application
+import android.content.SharedPreferences
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+// ---------- Ausmisten: Bilder durchwischen (behalten / später / weg) ----------
+
+enum class SortVerdict { Keep, Later }
+
+enum class SortAction { Keep, Later, Delete }
+
+enum class SortMode(val label: String) {
+    Suggest("Vorschläge"), Open("Alle offen"), Later("Später"), Kept("Behalten")
+}
+
+enum class SortReason(val label: String, val argb: Long) {
+    Dark("Fast schwarz", 0xFF37474F),
+    Blank("Fast leer", 0xFF607D8B),
+    Dup("Doppelt", 0xFFFB8C00),
+    Similar("Ähnlich", 0xFFF9A825),
+    OldShot("Alter Screenshot", 0xFF1E88E5),
+    Blurry("Evtl. unscharf", 0xFF8E24AA)
+}
+
+/** Woher ein Bild stammt. WhatsApp speichert keine Chat-Zuordnung im Dateisystem, nur empfangen/gesendet. */
+enum class SortSource(val label: String) {
+    All("Alle Quellen"), WhatsApp("WhatsApp empfangen"), WhatsAppSent("WhatsApp gesendet"),
+    Messenger("Andere Messenger"), Screenshots("Screenshots"), Camera("Kamera"),
+    Downloads("Downloads"), Other("Sonstige");
+
+    companion object {
+        private val MESSENGER = listOf(
+            "telegram", "signal", "snapchat", "instagram", "messenger", "threema", "viber", "facebook"
+        )
+
+        fun of(path: String): SortSource {
+            val p = path.lowercase()
+            return when {
+                p.contains("whatsapp") -> if (p.contains("/sent/")) WhatsAppSent else WhatsApp
+                MESSENGER.any { p.contains(it) } -> Messenger
+                p.contains("screenshot") || p.contains("screenrecord") || p.contains("screen record") -> Screenshots
+                p.contains("/dcim/") -> Camera
+                p.contains("/download") -> Downloads
+                else -> Other
+            }
+        }
+    }
+}
+
+/** Löschvorschlag. partner = das Bild, das bei "Doppelt"/"Ähnlich" behalten werden soll. */
+data class Suggestion(val reason: SortReason, val partner: String? = null)
+
+private class SortStep(val items: List<FileItem>, val prev: List<SortVerdict?>, val trash: List<String>?)
+
+private class SortOpts(val dark: Boolean, val dup: Boolean, val blur: Boolean, val shots: Boolean)
+
+class Sorter(
+    private val app: Application,
+    private val prefs: SharedPreferences,
+    private val marks: Marks,
+    private val scope: CoroutineScope,
+    private val roots: () -> List<Root>,
+    private val toast: (String) -> Unit
+) {
+    private val verdictFile = File(app.filesDir, "ausmisten.tsv")
+    private val cacheFile = File(app.filesDir, "bildanalyse.tsv")
+    private var cache: ConcurrentHashMap<String, ImgInfo>? = null
+    private val steps = ArrayList<SortStep>()
+    private var job: Job? = null
+    private val verdictVersion = AtomicLong(0L)
+    private var writtenVersion = 0L
+    private val writeLock = Any()
+
+    // ---------- Zustand ----------
+
+    var verdicts by mutableStateOf(loadVerdicts())
+        private set
+    var items by mutableStateOf<List<FileItem>>(emptyList())
+        private set
+    var infos by mutableStateOf<Map<String, ImgInfo>>(emptyMap())
+        private set
+    var suggestions by mutableStateOf<Map<String, Suggestion>>(emptyMap())
+        private set
+    private var hidden by mutableStateOf<Set<String>>(emptySet())
+    private var front by mutableStateOf<String?>(null)
+
+    var mode by mutableStateOf(SortMode.Suggest)
+    var source by mutableStateOf(SortSource.All)
+    var reason by mutableStateOf<SortReason?>(null)
+    var loading by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf(0f)
+        private set
+    var progressText by mutableStateOf("")
+        private set
+    var deletedCount by mutableStateOf(0)
+        private set
+    var freedBytes by mutableStateOf(0L)
+        private set
+    var canUndo by mutableStateOf(false)
+        private set
+
+    // ---------- Einstellungen ----------
+
+    var withVideos by mutableStateOf(prefs.getBoolean("sort_videos", false))
+        private set
+    var useDark by mutableStateOf(prefs.getBoolean("sort_dark", true))
+        private set
+    var useDup by mutableStateOf(prefs.getBoolean("sort_dup", true))
+        private set
+    var useBlur by mutableStateOf(prefs.getBoolean("sort_blur", true))
+        private set
+    var useShots by mutableStateOf(prefs.getBoolean("sort_shots", true))
+        private set
+
+    fun setVideos(v: Boolean) {
+        withVideos = v
+        prefs.edit().putBoolean("sort_videos", v).apply()
+        open()
+    }
+
+    fun setDark(v: Boolean) {
+        useDark = v
+        prefs.edit().putBoolean("sort_dark", v).apply()
+        refreshSuggestions()
+    }
+
+    fun setDup(v: Boolean) {
+        useDup = v
+        prefs.edit().putBoolean("sort_dup", v).apply()
+        refreshSuggestions()
+    }
+
+    fun setBlur(v: Boolean) {
+        useBlur = v
+        prefs.edit().putBoolean("sort_blur", v).apply()
+        refreshSuggestions()
+    }
+
+    fun setShots(v: Boolean) {
+        useShots = v
+        prefs.edit().putBoolean("sort_shots", v).apply()
+        refreshSuggestions()
+    }
+
+    // ---------- Abgeleitete Listen ----------
+
+    /** Favoriten und gesperrte Dateien gelten automatisch als "behalten". */
+    fun excluded(p: String): Boolean = marks.isLocked(p) || p in marks.favorites
+
+    private val alive: Set<String> by derivedStateOf { items.mapTo(HashSet()) { it.path } }
+
+    private val sources: Map<String, SortSource> by derivedStateOf {
+        val m = HashMap<String, SortSource>()
+        for (f in items) m[f.path] = SortSource.of(f.path)
+        m
+    }
+
+    fun sourceOf(p: String): SortSource = sources[p] ?: SortSource.of(p)
+
+    /** Vorschlag nur, solange das zu behaltende Partnerbild noch existiert (nie alle Kopien löschen). */
+    fun activeSuggestion(p: String): Suggestion? {
+        val s = suggestions[p] ?: return null
+        val partner = s.partner
+        if (partner != null && (partner !in alive || partner in hidden)) return null
+        return s
+    }
+
+    private val visible: List<FileItem> by derivedStateOf {
+        val h = hidden
+        val src = source
+        items.filter { it.path !in h && (src == SortSource.All || sourceOf(it.path) == src) }
+    }
+
+    val counts: Map<SortMode, Int> by derivedStateOf {
+        val v = verdicts
+        var sug = 0
+        var open = 0
+        var later = 0
+        var kept = 0
+        for (f in visible) {
+            when (v[f.path]) {
+                SortVerdict.Keep -> kept++
+                SortVerdict.Later -> later++
+                null -> if (!excluded(f.path)) {
+                    open++
+                    if (activeSuggestion(f.path) != null) sug++
+                }
+            }
+        }
+        mapOf(SortMode.Suggest to sug, SortMode.Open to open, SortMode.Later to later, SortMode.Kept to kept)
+    }
+
+    val reasonCounts: Map<SortReason, Int> by derivedStateOf {
+        val out = LinkedHashMap<SortReason, Int>()
+        val v = verdicts
+        for (f in visible) {
+            if (v[f.path] != null || excluded(f.path)) continue
+            val s = activeSuggestion(f.path) ?: continue
+            out[s.reason] = (out[s.reason] ?: 0) + 1
+        }
+        out
+    }
+
+    val sourceCounts: Map<SortSource, Int> by derivedStateOf {
+        val out = HashMap<SortSource, Int>()
+        val v = verdicts
+        val h = hidden
+        var all = 0
+        for (f in items) {
+            if (f.path in h || v[f.path] != null || excluded(f.path)) continue
+            val s = sourceOf(f.path)
+            out[s] = (out[s] ?: 0) + 1
+            all++
+        }
+        out[SortSource.All] = all
+        out
+    }
+
+    /** Der Kartenstapel für den gewählten Modus. */
+    val deck: List<FileItem> by derivedStateOf {
+        val v = verdicts
+        val list: List<FileItem> = when (mode) {
+            SortMode.Suggest -> {
+                val r = reason
+                visible.filter { f ->
+                    if (v[f.path] != null || excluded(f.path)) {
+                        false
+                    } else {
+                        val s = activeSuggestion(f.path)
+                        s != null && (r == null || s.reason == r)
+                    }
+                }.sortedWith(
+                    compareBy<FileItem>(
+                        { activeSuggestion(it.path)?.reason?.ordinal ?: 99 },
+                        { activeSuggestion(it.path)?.partner ?: "" },
+                        { -it.modified }
+                    )
+                )
+            }
+            SortMode.Open -> visible.filter { v[it.path] == null && !excluded(it.path) }
+            SortMode.Later, SortMode.Kept -> {
+                val want = if (mode == SortMode.Later) SortVerdict.Later else SortVerdict.Keep
+                val byPath = visible.associateBy { it.path }
+                v.entries.filter { it.value == want }.mapNotNull { byPath[it.key] }
+            }
+        }
+        val fr = front
+        val idx = if (fr == null) -1 else list.indexOfFirst { it.path == fr }
+        if (idx > 0) {
+            val m = list.toMutableList()
+            m.add(0, m.removeAt(idx))
+            m
+        } else {
+            list
+        }
+    }
+
+    // ---------- Laden & Analysieren ----------
+
+    fun open() {
+        job?.cancel()
+        val videos = withVideos
+        job = scope.launch {
+            loading = true
+            val res = withContext(Dispatchers.IO) {
+                val c = cache ?: ConcurrentHashMap(Analyzer.load(cacheFile)).also { cache = it }
+                val list = ArrayList<FileItem>()
+                list.addAll(Fs.media(app, Section.Images))
+                if (videos) list.addAll(Fs.media(app, Section.Videos))
+                list.sortByDescending { it.modified }
+                val known = HashMap<String, ImgInfo>()
+                for (f in list) {
+                    val i = c[f.path]
+                    if (i != null && i.size == f.size && i.mod == f.modified) known[f.path] = i
+                }
+                Pair(list, known)
+            }
+            items = res.first
+            infos = res.second
+            loading = false
+            recompute()
+            analyzeMissing()
+        }
+    }
+
+    private suspend fun analyzeMissing() {
+        val c = cache ?: return
+        val known = infos
+        val todo = items.filter { it.kind() == Kind.Image && it.path !in known }
+        if (todo.isEmpty()) {
+            progressText = ""
+            return
+        }
+        val gate = Semaphore(4)
+        val step = maxOf(400, todo.size / 5)
+        var done = 0
+        var since = 0
+        try {
+            for (chunk in todo.chunked(40)) {
+                val res = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        chunk.map { f ->
+                            async { gate.withPermit { Pair(f.path, Analyzer.analyze(f.path, f.size, f.modified)) } }
+                        }.awaitAll()
+                    }
+                }
+                for ((p, i) in res) c[p] = i
+                infos = infos + res
+                done += chunk.size
+                since += chunk.size
+                progress = done.toFloat() / todo.size
+                progressText = "Bilder werden geprüft … $done von ${todo.size}"
+                if (since >= step) {
+                    since = 0
+                    recompute()
+                }
+            }
+        } finally {
+            progressText = ""
+            val keep = items.mapTo(HashSet()) { it.path }
+            val snap = HashMap<String, ImgInfo>()
+            for ((p, i) in c) if (p in keep) snap[p] = i
+            withContext(NonCancellable + Dispatchers.IO) { Analyzer.save(cacheFile, snap) }
+        }
+        recompute()
+    }
+
+    fun refreshSuggestions() {
+        scope.launch { recompute() }
+    }
+
+    private suspend fun recompute() {
+        val list = items
+        val inf = infos
+        val o = SortOpts(useDark, useDup, useBlur, useShots)
+        suggestions = withContext(Dispatchers.Default) { compute(list, inf, o) }
+    }
+
+    private fun compute(list: List<FileItem>, inf: Map<String, ImgInfo>, o: SortOpts): Map<String, Suggestion> {
+        val out = HashMap<String, Suggestion>()
+        val now = System.currentTimeMillis()
+        val sim = ArrayList<FileItem>()
+        val simInfo = ArrayList<ImgInfo>()
+
+        // 1) Fast schwarz / fast leer
+        for (f in list) {
+            val i = inf[f.path] ?: continue
+            if (!i.readable) continue
+            val dark = i.mean < 24 && i.std < 14
+            val blank = i.std < 5
+            if (o.dark && dark) {
+                out[f.path] = Suggestion(SortReason.Dark)
+            } else if (o.dark && blank) {
+                out[f.path] = Suggestion(SortReason.Blank)
+            } else if (!dark && !blank && i.dhash != 0L) {
+                sim.add(f)
+                simInfo.add(i)
+            }
+        }
+
+        // 2) Doppelte & ähnliche: das beste Bild der Gruppe bleibt, die anderen werden vorgeschlagen
+        if (o.dup && sim.size >= 2) {
+            val n = sim.size
+            val hashes = LongArray(n) { simInfo[it].dhash }
+            val parent = IntArray(n) { it }
+            fun find(x: Int): Int {
+                var a = x
+                while (parent[a] != a) {
+                    parent[a] = parent[parent[a]]
+                    a = parent[a]
+                }
+                return a
+            }
+            for (i in 0 until n) {
+                val hi = hashes[i]
+                for (j in i + 1 until n) {
+                    if (java.lang.Long.bitCount(hi xor hashes[j]) <= 5) {
+                        val a = find(i)
+                        val b = find(j)
+                        if (a != b) parent[a] = b
+                    }
+                }
+            }
+            val groups = HashMap<Int, ArrayList<Int>>()
+            for (i in 0 until n) groups.getOrPut(find(i)) { ArrayList() }.add(i)
+            for (g in groups.values) {
+                if (g.size < 2) continue
+                val keep = g.maxWithOrNull(
+                    compareBy<Int>(
+                        { if (excluded(sim[it].path)) 1 else 0 },
+                        { simInfo[it].pixels },
+                        { if (SortSource.of(sim[it].path) == SortSource.Camera) 1 else 0 },
+                        { sim[it].size }
+                    )
+                ) ?: continue
+                val kh = hashes[keep]
+                val kp = sim[keep].path
+                for (i in g) {
+                    if (i == keep) continue
+                    val d = java.lang.Long.bitCount(hashes[i] xor kh)
+                    out[sim[i].path] = Suggestion(if (d == 0) SortReason.Dup else SortReason.Similar, kp)
+                }
+            }
+        }
+
+        // 3) Alte Screenshots und unscharfe Bilder
+        val month = now - 30L * 86_400_000L
+        for (f in list) {
+            if (out.containsKey(f.path)) continue
+            if (o.shots && f.modified < month && SortSource.of(f.path) == SortSource.Screenshots) {
+                out[f.path] = Suggestion(SortReason.OldShot)
+                continue
+            }
+            val i = inf[f.path] ?: continue
+            if (o.blur && i.readable && i.std > 25 && i.sharp < 40) out[f.path] = Suggestion(SortReason.Blurry)
+        }
+        return out
+    }
+
+    // ---------- Entscheiden & Rückgängig ----------
+
+    /** Gibt false zurück, wenn nichts passiert ist (die Karte bleibt dann liegen). */
+    fun decide(f: FileItem, a: SortAction): Boolean {
+        if (front == f.path) front = null
+        if (a == SortAction.Delete) return delete(listOf(f))
+        val v = if (a == SortAction.Keep) SortVerdict.Keep else SortVerdict.Later
+        val prev = verdicts[f.path]
+        verdicts = (verdicts - f.path) + (f.path to v)
+        saveVerdicts()
+        push(SortStep(listOf(f), listOf(prev), null))
+        return true
+    }
+
+    /** Verschiebt in den Papierkorb (wiederherstellbar). */
+    fun delete(list: List<FileItem>): Boolean {
+        val ok = list.filter { !marks.isProtected(it.path) }
+        if (ok.isEmpty()) {
+            toast("Gesperrt – wird nicht gelöscht")
+            return false
+        }
+        val paths = ok.map { it.path }
+        val prevMap = HashMap<String, SortVerdict?>()
+        for (f in ok) prevMap[f.path] = verdicts[f.path]
+        hidden = hidden + paths
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val trashed = Trash.moveToTrashGetPaths(roots(), ok.map { File(it.path) })
+                Fs.scan(app, paths)
+                val gone = HashSet<String>()
+                for (p in paths) if (!File(p).exists()) gone.add(p)
+                Pair(trashed, gone)
+            }
+            val gone = res.second
+            val failed = paths.filter { it !in gone }
+            if (failed.isNotEmpty()) {
+                hidden = hidden - failed.toSet()
+                toast("${failed.size} konnten nicht verschoben werden")
+            }
+            if (gone.isNotEmpty()) {
+                val done = ok.filter { it.path in gone }
+                items = items.filter { it.path !in gone }
+                hidden = hidden - gone
+                if (verdicts.keys.any { it in gone }) {
+                    verdicts = verdicts - gone
+                    saveVerdicts()
+                }
+                deletedCount += done.size
+                freedBytes += done.sumOf { it.size }
+                push(SortStep(done, done.map { prevMap[it.path] }, res.first))
+            }
+        }
+        return true
+    }
+
+    fun undo() {
+        val step = steps.removeLastOrNull() ?: return
+        canUndo = steps.isNotEmpty()
+        val t = step.trash
+        if (t == null) {
+            var v = verdicts
+            step.items.forEachIndexed { i, f ->
+                val p = step.prev[i]
+                v = if (p == null) v - f.path else (v - f.path) + (f.path to p)
+            }
+            verdicts = v
+            saveVerdicts()
+            front = step.items.lastOrNull()?.path
+            return
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val restored = ArrayList<String>()
+                Trash.restore(roots(), t.toSet(), restored)
+                Fs.scan(app, restored)
+            }
+            val back = step.items.filter { File(it.path).exists() }
+            if (back.isEmpty()) {
+                toast("Wiederherstellen nicht möglich")
+                return@launch
+            }
+            items = (items + back).distinctBy { it.path }.sortedByDescending { it.modified }
+            var v = verdicts
+            step.items.forEachIndexed { i, f ->
+                val p = step.prev[i]
+                if (p != null && f in back) v = v + (f.path to p)
+            }
+            verdicts = v
+            saveVerdicts()
+            deletedCount = (deletedCount - back.size).coerceAtLeast(0)
+            freedBytes = (freedBytes - back.sumOf { it.size }).coerceAtLeast(0L)
+            front = back.lastOrNull()?.path
+        }
+    }
+
+    private fun push(s: SortStep) {
+        steps.add(s)
+        if (steps.size > 30) steps.removeAt(0)
+        canUndo = true
+    }
+
+    fun resetVerdicts() {
+        verdicts = emptyMap()
+        steps.clear()
+        canUndo = false
+        saveVerdicts()
+    }
+
+    /** Datei wurde umbenannt/verschoben: Bewertung mitnehmen. */
+    fun remap(old: String, new: String) {
+        val cur = verdicts
+        if (cur.keys.none { it == old || it.startsWith("$old/") }) return
+        val out = LinkedHashMap<String, SortVerdict>()
+        for ((k, v) in cur) {
+            val nk = if (k == old) new else if (k.startsWith("$old/")) new + k.substring(old.length) else k
+            out[nk] = v
+        }
+        verdicts = out
+        saveVerdicts()
+    }
+
+    // ---------- Speichern ----------
+
+    private fun loadVerdicts(): Map<String, SortVerdict> {
+        val out = LinkedHashMap<String, SortVerdict>()
+        try {
+            if (verdictFile.exists()) {
+                verdictFile.forEachLine { l ->
+                    val i = l.lastIndexOf('\t')
+                    if (i > 0) {
+                        val v = when (l.substring(i + 1)) {
+                            "K" -> SortVerdict.Keep
+                            "L" -> SortVerdict.Later
+                            else -> null
+                        }
+                        if (v != null) out[l.substring(0, i)] = v
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    private fun saveVerdicts() {
+        val snap = verdicts
+        val ver = verdictVersion.incrementAndGet()
+        scope.launch(Dispatchers.IO) {
+            synchronized(writeLock) {
+                if (ver < writtenVersion) return@synchronized
+                writtenVersion = ver
+                try {
+                    val tmp = File(verdictFile.parentFile, verdictFile.name + ".tmp")
+                    tmp.bufferedWriter().use { w ->
+                        for ((p, v) in snap) {
+                            if (p.contains('\n')) continue
+                            w.write(p + "\t" + (if (v == SortVerdict.Keep) "K" else "L") + "\n")
+                        }
+                    }
+                    if (!tmp.renameTo(verdictFile)) {
+                        verdictFile.delete()
+                        tmp.renameTo(verdictFile)
+                    }
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+}

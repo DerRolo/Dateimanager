@@ -40,7 +40,9 @@ import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Mic
@@ -676,6 +678,14 @@ fun DupBar(vm: FmViewModel) {
                     OutlinedButton(onClick = { vm.selectAllDupRest() }) { Text("Überflüssige markieren") }
                 }
             }
+            if (images) {
+                // Einfacher: einzeln durchwischen, das beste Bild bleibt automatisch
+                TextButton(onClick = { vm.openSorterFor(if (simMode) SortReason.Similar else SortReason.Dup) }) {
+                    Icon(sectionIcon(Section.Sort), null, Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Einzeln durchwischen (Ausmisten)")
+                }
+            }
         }
     }
 }
@@ -693,7 +703,7 @@ fun StorageScreen(vm: FmViewModel) {
         }
         vm.storage.forEach { v ->
             VolumeCard(v) { sec, f ->
-                if (f != null) vm.openOther(f, Section.Storage) else vm.selectSection(sec)
+                if (f != null) vm.openOther(f) else vm.selectSection(sec)
             }
         }
         TextButton(onClick = { vm.selectSection(Section.Trash) }) { Text("Papierkorb öffnen") }
@@ -1123,43 +1133,70 @@ private data class MoreEntry(
     val filter: OtherFilter? = null
 )
 
+/** "Mehr" als Kachel-Raster: großes Symbol, kurzer Name. Ausgeblendete Reiter erscheinen hier oben. */
 @Composable
-fun MoreScreen(onOpen: (Section, OtherFilter?) -> Unit) {
-    val list = listOf(
-        MoreEntry(Icons.Default.Download, "Downloads", "Alles aus dem Download-Ordner", Section.Downloads),
-        MoreEntry(Icons.Default.Smartphone, "Screenshots & Bildschirmaufnahmen", "Getrennt von deinen Fotos", Section.Screenshots),
-        MoreEntry(Icons.Default.FolderZip, "Archive & Apps", "zip, rar, 7z, apk …", Section.Archives),
-        MoreEntry(Icons.Default.ChatBubble, "Messenger-Medien", "WhatsApp, Telegram & Co. nach Ordnern", Section.Messenger),
-        MoreEntry(Icons.Default.Mic, "Aufnahmen & Sprachnachrichten", "Getrennt von der Musik", Section.Recordings),
-        MoreEntry(Icons.Default.Storage, "Backups & Datenbanken", "z. B. WhatsApp-Backups (crypt), db-Dateien", Section.Other, OtherFilter.Backups),
-        MoreEntry(Icons.Default.DateRange, "Kalender & Kontakte", "ics- und vcf-Dateien", Section.Other, OtherFilter.Calendar),
-        MoreEntry(Icons.Default.Storage, "Größte Dateien", "Die größten Platzfresser zuerst", Section.Largest),
-        MoreEntry(Icons.Default.Bookmark, "Sammlungen", "Eigene Gruppen, ohne Dateien zu verschieben", Section.Collections),
-        MoreEntry(Icons.Default.Lock, "Gesperrte Dateien", "Vor dem Löschen geschützt", Section.Locked),
-        MoreEntry(Icons.Default.Security, "Tresor", "Versteckter Bereich mit PIN oder Fingerabdruck", Section.Vault),
-        MoreEntry(Icons.Default.Cloud, "Cloud", "OneDrive, Google Drive, Dropbox", Section.Cloud),
-        MoreEntry(Icons.Default.Settings, "Aufräumen", "Leere Ordner, Temp-Reste, alte Screenshots", Section.Cleanup),
-        MoreEntry(Icons.Default.Search, "Erweiterte Suche", "Name, Typ, Größe und Alter kombinieren", Section.Search),
-        MoreEntry(Icons.Default.Delete, "Papierkorb", "Gelöschtes bleibt wiederherstellbar", Section.Trash)
+fun MoreScreen(hiddenTabs: Set<Section>, onOpen: (Section, OtherFilter?) -> Unit) {
+    val list = ArrayList<MoreEntry>()
+    for (t in FmViewModel.OPTIONAL_TABS) {
+        if (t in hiddenTabs) list.add(MoreEntry(sectionIcon(t), t.title, "", t))
+    }
+    list.addAll(
+        listOf(
+            MoreEntry(Icons.Default.Download, "Downloads", "", Section.Downloads),
+            MoreEntry(Icons.Default.Smartphone, "Screenshots", "", Section.Screenshots),
+            MoreEntry(Icons.Default.ChatBubble, "Messenger", "", Section.Messenger),
+            MoreEntry(Icons.Default.Mic, "Aufnahmen", "", Section.Recordings),
+            MoreEntry(Icons.Default.FolderZip, "Archive & Apps", "", Section.Archives),
+            MoreEntry(Icons.Default.Storage, "Größte Dateien", "", Section.Largest),
+            MoreEntry(Icons.Default.CleaningServices, "Aufräumen", "", Section.Cleanup),
+            MoreEntry(Icons.Default.Search, "Suche", "", Section.Search),
+            MoreEntry(Icons.Default.Bookmark, "Sammlungen", "", Section.Collections),
+            MoreEntry(Icons.Default.Lock, "Gesperrt", "", Section.Locked),
+            MoreEntry(Icons.Default.Security, "Tresor", "", Section.Vault),
+            MoreEntry(Icons.Default.Cloud, "Cloud", "", Section.Cloud),
+            MoreEntry(Icons.Default.Backup, "Backups", "", Section.Other, OtherFilter.Backups),
+            MoreEntry(Icons.Default.DateRange, "Kalender & Kontakte", "", Section.Other, OtherFilter.Calendar),
+            MoreEntry(Icons.Default.Delete, "Papierkorb", "", Section.Trash),
+            MoreEntry(Icons.Default.Settings, "Einstellungen", "", Section.Settings)
+        )
     )
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        list.forEach { e ->
-            Row(
-                Modifier.fillMaxWidth().clickable { onOpen(e.section, e.filter) }.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(e.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.size(16.dp))
-                Column {
-                    Text(e.title, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        e.desc,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        for (pair in list.chunked(3)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (e in pair) {
+                    Card(
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { onOpen(e.section, e.filter) }
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(min = 104.dp).padding(horizontal = 8.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(e.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                e.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
+                repeat(3 - pair.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+        Text(
+            "Version ${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

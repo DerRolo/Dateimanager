@@ -14,3 +14,15 @@ interner Speicher + SD-Karte.
 5. Beim ersten Start „Zugriff auf alle Dateien“ erlauben.
 
 Updates: Code ändern, hochladen, neue APK laden und drüberinstallieren (gleiche Signatur).
+
+## Ausmisten (Bilder durchwischen)
+Reiter **Ausmisten**: Bilder einzeln als Karte.
+- ← **Weg** (Papierkorb, mit Rückgängig) · → **Behalten** · ↑ **Später** · Tippen = groß ansehen
+- **Vorschläge**: fast schwarze/leere Bilder, doppelte und ähnliche (das beste bleibt, wird oben rechts gezeigt),
+  alte Screenshots, evtl. unscharfe. Bei einem Grund: „Alle prüfen & löschen“ mit Vorschau.
+- **Quelle**: WhatsApp empfangen / gesendet, andere Messenger, Kamera, Screenshots, Downloads.
+  (WhatsApp legt Bilder nicht nach Chats getrennt ab – eine Zuordnung pro Chat ist darum nicht möglich.)
+- Favoriten und gesperrte Dateien gelten automatisch als „behalten“.
+- Einstellungen → „Beim Öffnen der App“ → **Ausmisten**, wenn die App direkt damit starten soll.
+
+Regeln für Weiterentwicklung: siehe `AI_RULES.md`.

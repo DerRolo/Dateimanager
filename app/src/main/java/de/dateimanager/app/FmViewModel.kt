@@ -33,6 +33,15 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
             "messenger", "signal", "sent", "received", "dcim", "pictures", "movies", "documents",
             "music", "video", "videos", "images", "recordings"
         )
+
+        /** Reiter, die man in den Einstellungen ausblenden kann ("Dateien" und "Mehr" bleiben immer). */
+        val OPTIONAL_TABS = listOf(
+            Section.Recent, Section.Sort, Section.Images, Section.Videos, Section.Music,
+            Section.Docs, Section.Favorites, Section.Storage
+        )
+
+        /** Mögliche Startansichten. */
+        val START_CHOICES = listOf(Section.Recent, Section.Sort, Section.Browse, Section.Images)
     }
 
     private val app: Application = application
@@ -58,35 +67,51 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    var section by mutableStateOf(Section.Recent)
+    private fun loadStart(): Section {
+        val s = try {
+            Section.valueOf(prefs.getString("start", Section.Recent.name) ?: Section.Recent.name)
+        } catch (e: Exception) {
+            Section.Recent
+        }
+        return if (s in START_CHOICES) s else Section.Recent
+    }
+
+    var hiddenTabs by mutableStateOf(loadSet("hidden_tabs").mapNotNull { n ->
+        try { Section.valueOf(n) } catch (e: Exception) { null }
+    }.toSet())
+    var startSection by mutableStateOf(loadStart())
+    var swipeLists by mutableStateOf(prefs.getBoolean("swipe_lists", true))
+
+    var section by mutableStateOf(startSection)
     var roots by mutableStateOf<List<Root>>(emptyList())
     var dir by mutableStateOf<File?>(null)
     var items by mutableStateOf<List<FileItem>>(emptyList())
     var loading by mutableStateOf(false)
-    var sortBy by mutableStateOf(SortBy.Date)
-    var asc by mutableStateOf(false)
+    var sortBy by mutableStateOf(defaultSort(startSection).first)
+    var asc by mutableStateOf(defaultSort(startSection).second)
     var showHidden by mutableStateOf(false)
     var query by mutableStateOf("")
     var searching by mutableStateOf(false)
     var selected by mutableStateOf<Set<String>>(emptySet())
     var clip by mutableStateOf<Clip?>(null)
     var storage by mutableStateOf<List<VolumeStats>>(emptyList())
-    var subMode by mutableStateOf(SubMode.All)
+    var subMode by mutableStateOf(defaultSubMode(startSection))
     var albumDir by mutableStateOf<String?>(null)
     var dupResults by mutableStateOf<Map<Section, List<DupGroup>>>(emptyMap())
     var dupStatus by mutableStateOf("")
     var inboxSet by mutableStateOf(loadSet("inbox"))
     var albumSet by mutableStateOf(loadSet("albums"))
-    var viewMode by mutableStateOf(loadView(Section.Recent))
+    var viewMode by mutableStateOf(loadView(startSection))
     var pdfQuick by mutableStateOf(prefs.getBoolean("pdf_quick", true))
     val marks = Marks(prefs)
+    val sorter = Sorter(app, prefs, marks, viewModelScope, { roots }, { msg -> toast(msg) })
     val player = PlayerState(app)
     var playInApp by mutableStateOf(prefs.getBoolean("play_in_app", true))
     var docFilter by mutableStateOf(DocFilter.All)
     var otherFilter by mutableStateOf(OtherFilter.All)
     var recentType by mutableStateOf(TypeFilter.All)
     var trashDays by mutableStateOf(prefs.getInt("trash_days", 30))
-    private var otherBack = Section.Storage
+    private val navStack = ArrayList<Section>()
     var cleanupFilter by mutableStateOf(CleanupFilter.EmptyFolders)
     var advQuery by mutableStateOf("")
     var advType by mutableStateOf(AdvType.All)
@@ -109,6 +134,11 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
     private val subModeMemory = mutableMapOf<Section, SubMode>()
 
     val rows: List<Row> by derivedStateOf<List<Row>> { buildRows() }
+
+    /** Sichtbare Reiter in fester Reihenfolge. */
+    val tabs: List<Section> by derivedStateOf<List<Section>> {
+        Section.values().filter { it.inTabs && it !in hiddenTabs }
+    }
 
     val albumInfos: List<AlbumInfo> by derivedStateOf<List<AlbumInfo>> {
         if (hasSub(section)) albumsOf(items) else emptyList()
@@ -164,7 +194,9 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Zeilen für die Anzeige ----------
 
     private fun buildRows(): List<Row> {
-        if (section == Section.Storage || section == Section.More || section == Section.Cloud) return emptyList()
+        if (section == Section.Storage || section == Section.More || section == Section.Cloud ||
+            section == Section.Sort || section == Section.Settings
+        ) return emptyList()
         var list = items
         if (section == Section.Docs && docFilter != DocFilter.All) list = list.filter { docFilter.matches(it.ext) }
         if (section == Section.Other && otherFilter != OtherFilter.All) list = list.filter { otherFilter.matches(it) }
@@ -323,6 +355,11 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reload() {
         job?.cancel()
+        if (section == Section.Sort) {
+            loading = false
+            sorter.open()
+            return
+        }
         val s = section
         val q = query.trim()
         val d = dir
@@ -348,7 +385,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                             else Fs.search(d, q, hidden) { isActive }
                         }
                         Section.Trash -> Trash.list(rs)
-                        Section.More, Section.Cloud -> emptyList<FileItem>()
+                        Section.More, Section.Cloud, Section.Settings, Section.Sort -> emptyList<FileItem>()
                         Section.Vault -> if (vaultOpen) Vault.list(rs) else emptyList<FileItem>()
                         Section.Cleanup -> Cleanup.find(app, rs, cf) { isActive }
                         Section.Search -> Fs.advanced(app, aq, at, asz, aa)
@@ -366,8 +403,19 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Navigation ----------
 
-    fun selectSection(s: Section) {
+    /** Reiter leeren den Zurück-Stapel, Unterseiten (ohne Reiter) merken sich, woher man kam. */
+    fun selectSection(s: Section) = goTo(s, false)
+
+    private fun goBack() {
+        val prev = navStack.removeLastOrNull() ?: Section.More
+        goTo(prev, true)
+    }
+
+    private fun goTo(s: Section, fromBack: Boolean) {
         if (s == section) return
+        if (!fromBack) {
+            if (s.inTabs) navStack.clear() else navStack.add(section)
+        }
         if (section == Section.Vault) vaultUnlocked = false
         sortMemory[section] = sortBy to asc
         subModeMemory[section] = subMode
@@ -424,10 +472,8 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
             searching -> closeSearch()
             albumDir != null -> albumDir = null
             canGoUp() -> openDir(dir!!.parentFile!!)
-            section == Section.Other -> selectSection(otherBack)
-            section == Section.Trash -> selectSection(Section.Browse)
             section == Section.Cloud && cloudPath.isNotEmpty() -> cloudUp()
-            !section.inTabs -> selectSection(Section.More)
+            !section.inTabs -> goBack()
         }
     }
 
@@ -537,10 +583,45 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         toast(if (trashDays == 0) "Papierkorb wird nicht automatisch geleert" else "Papierkorb wird nach $trashDays Tagen automatisch geleert")
     }
 
-    fun openOther(f: OtherFilter, back: Section) {
+    fun openOther(f: OtherFilter) {
         otherFilter = f
-        otherBack = back
         if (section == Section.Other) reload() else selectSection(Section.Other)
+    }
+
+    // ---------- Einstellungen ----------
+
+    fun setHidden(v: Boolean) {
+        showHidden = v
+        if (section == Section.Browse) reload()
+    }
+
+    fun setTrashDays(d: Int) {
+        trashDays = d
+        prefs.edit().putInt("trash_days", d).apply()
+    }
+
+    fun setSwipeLists(v: Boolean) {
+        swipeLists = v
+        prefs.edit().putBoolean("swipe_lists", v).apply()
+    }
+
+    fun setStart(s: Section) {
+        startSection = s
+        prefs.edit().putString("start", s.name).apply()
+    }
+
+    fun setTabVisible(s: Section, visible: Boolean) {
+        if (s !in OPTIONAL_TABS) return
+        hiddenTabs = if (visible) hiddenTabs - s else hiddenTabs + s
+        prefs.edit().putStringSet("hidden_tabs", hiddenTabs.map { it.name }.toSet()).apply()
+    }
+
+    /** Aus der Duplikat-Ansicht direkt in den Wisch-Modus. */
+    fun openSorterFor(r: SortReason) {
+        sorter.mode = SortMode.Suggest
+        sorter.source = SortSource.All
+        sorter.reason = r
+        selectSection(Section.Sort)
     }
 
     fun toggleView() {
@@ -934,6 +1015,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                 val old = Fs.collect(src).map { it.path }
                 if (src.renameTo(dst)) {
                     marks.remap(src.path, dst.path)
+                    sorter.remap(src.path, dst.path)
                     Fs.scan(app, old + Fs.collect(dst).map { it.path })
                     "Umbenannt"
                 } else "Umbenennen fehlgeschlagen"
@@ -989,7 +1071,10 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
             } else src.copyRecursively(dst)
             if (success) {
                 ok++
-                if (move) marks.remap(src.path, dst.path)
+                if (move) {
+                    marks.remap(src.path, dst.path)
+                    sorter.remap(src.path, dst.path)
+                }
                 Fs.scan(app, old + Fs.collect(dst).map { it.path })
             }
         }

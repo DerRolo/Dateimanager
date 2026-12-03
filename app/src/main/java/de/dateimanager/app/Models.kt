@@ -2,10 +2,11 @@ package de.dateimanager.app
 
 import java.io.File
 
+/** Reihenfolge = Reihenfolge der Reiter (inTabs = true). */
 enum class Section(val title: String, val inTabs: Boolean = true) {
-    Browse("Dateien"), Recent("Kürzlich"), Favorites("Favoriten"), Docs("Dokumente"),
-    Music("Musik"), Recordings("Aufnahmen", false), Images("Bilder"), Videos("Videos"),
-    More("Mehr"), Storage("Speicher"),
+    Recent("Kürzlich"), Sort("Ausmisten"), Browse("Dateien"), Images("Bilder"), Videos("Videos"),
+    Music("Musik"), Docs("Dokumente"), Favorites("Favoriten"), Storage("Speicher"), More("Mehr"),
+    Recordings("Aufnahmen", false), Settings("Einstellungen", false),
     Other("Sonstiges", false), Trash("Papierkorb", false),
     Downloads("Downloads", false), Screenshots("Screenshots", false),
     Archives("Archive & Apps", false), Messenger("Messenger", false),
