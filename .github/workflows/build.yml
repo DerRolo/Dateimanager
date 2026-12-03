@@ -25,7 +25,7 @@ jobs:
           next=$((latest + 1))
           echo "number=$next" >> "$GITHUB_OUTPUT"
           echo "name=$next" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -33,7 +33,7 @@ jobs:
         with:
           gradle-version: 8.7
       - name: APK bauen
-        run: gradle assembleRelease --no-daemon -PappVersionCode=${{ steps.version.outputs.number }} -PappVersionName=${{ steps.version.outputs.name }}
+        run: gradle assembleRelease --no-daemon -PappVersionCode=${{ steps.version.outputs.number }} -PappVersionName=${{ steps.version.outputs.name }} -PappRepo=${{ github.repository }}
       - name: APK benennen
         run: cp app/build/outputs/apk/release/app-release.apk Dateimanager-v${{ steps.version.outputs.name }}.apk
       - uses: actions/upload-artifact@v4
@@ -46,3 +46,4 @@ jobs:
           tag_name: v${{ steps.version.outputs.name }}
           name: Dateimanager Version ${{ steps.version.outputs.name }}
           files: Dateimanager-v${{ steps.version.outputs.name }}.apk
+          body: ${{ github.event.head_commit.message }}
