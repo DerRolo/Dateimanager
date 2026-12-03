@@ -102,6 +102,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.height
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -367,7 +368,13 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                 }
             }
 
-            // Rückmeldung oben: was gerade passiert ist, mit "Rückgängig"
+        }
+
+        // Rückmeldung in eigener Zeile über den Knöpfen – verdeckt nie das Bild, Platz ist immer reserviert
+        Box(
+            Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
             val fb = s.feedback
             if (fb != null) {
                 LaunchedEffect(fb.id) {
@@ -375,22 +382,27 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                     s.clearFeedback(fb.id)
                 }
                 Row(
-                    Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xEE202020))
+                    Modifier.clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
                         .padding(start = 14.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.size(10.dp).background(Color(fb.argb), CircleShape))
                     Spacer(Modifier.size(8.dp))
-                    Text(fb.text, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        fb.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (fb.canUndo) {
                         TextButton(onClick = {
                             s.clearFeedback(fb.id)
                             s.undo()
-                        }) { Text("Rückgängig", color = Color(0xFF90CAF9)) }
+                        }) { Text("Rückgängig") }
                     } else {
-                        Spacer(Modifier.size(14.dp).padding(vertical = 18.dp))
+                        Spacer(Modifier.size(width = 14.dp, height = 40.dp))
                     }
                 }
             }
