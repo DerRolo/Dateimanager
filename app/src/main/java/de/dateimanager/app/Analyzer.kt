@@ -43,6 +43,7 @@ object Analyzer {
             while (w / (sample * 2) >= SIDE && h / (sample * 2) >= SIDE) sample *= 2
             val opts = BitmapFactory.Options()
             opts.inSampleSize = sample
+            opts.inPreferredConfig = Bitmap.Config.RGB_565 // halber Speicher, weniger Aufräumpausen
             val bmp = BitmapFactory.decodeFile(path, opts) ?: return bad
             val sq = Bitmap.createScaledBitmap(bmp, SIDE, SIDE, true)
             val hs = Bitmap.createScaledBitmap(bmp, 9, 8, true)

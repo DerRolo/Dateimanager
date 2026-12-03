@@ -324,7 +324,7 @@ private fun SortCard(
     stampY: Float = 0f
 ) {
     val sug = s.activeSuggestion(f.path)
-    val info = s.infos[f.path]
+    val info = s.info(f.path)
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF111111))) {
         AsyncImage(
             model = File(f.path),

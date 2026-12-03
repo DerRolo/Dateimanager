@@ -2,23 +2,26 @@ package de.dateimanager.app
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.os.Process
+import android.os.SystemClock
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 // ---------- Ausmisten: Bilder durchwischen (behalten / später / weg) ----------
@@ -85,6 +88,17 @@ class Sorter(
     private var cache: ConcurrentHashMap<String, ImgInfo>? = null
     private val steps = ArrayList<SortStep>()
     private var job: Job? = null
+
+    companion object {
+        /** Wenige Hintergrund-Threads mit niedriger Priorität, damit die Oberfläche flüssig bleibt. */
+        private val WORKERS = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 3)
+        private val bg: CoroutineDispatcher = Executors.newFixedThreadPool(WORKERS) { r ->
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                r.run()
+            }, "Ausmisten").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    }
     private val verdictVersion = AtomicLong(0L)
     private var writtenVersion = 0L
     private val writeLock = Any()
@@ -95,7 +109,8 @@ class Sorter(
         private set
     var items by mutableStateOf<List<FileItem>>(emptyList())
         private set
-    var infos by mutableStateOf<Map<String, ImgInfo>>(emptyMap())
+    /** Zählt hoch, wenn neue Bildinfos da sind (statt die ganze Tabelle als State zu kopieren). */
+    var infoTick by mutableStateOf(0)
         private set
     var suggestions by mutableStateOf<Map<String, Suggestion>>(emptyMap())
         private set
@@ -134,7 +149,7 @@ class Sorter(
     fun setVideos(v: Boolean) {
         withVideos = v
         prefs.edit().putBoolean("sort_videos", v).apply()
-        open()
+        restart()
     }
 
     fun setDark(v: Boolean) {
@@ -276,73 +291,106 @@ class Sorter(
 
     // ---------- Laden & Analysieren ----------
 
+    /** Bildinfo (Auflösung usw.) für die Karte. Liest infoTick, damit die Anzeige nachzieht. */
+    fun info(p: String): ImgInfo? {
+        if (infoTick < 0) return null
+        return cache?.get(p)
+    }
+
+    /** Lädt die Bildliste und prüft nur neue/geänderte Bilder. Läuft die Prüfung schon, passiert nichts. */
     fun open() {
-        job?.cancel()
+        if (job?.isActive == true) return
         val videos = withVideos
         job = scope.launch {
-            loading = true
-            val res = withContext(Dispatchers.IO) {
-                val c = cache ?: ConcurrentHashMap(Analyzer.load(cacheFile)).also { cache = it }
-                val list = ArrayList<FileItem>()
-                list.addAll(Fs.media(app, Section.Images))
-                if (videos) list.addAll(Fs.media(app, Section.Videos))
-                list.sortByDescending { it.modified }
-                val known = HashMap<String, ImgInfo>()
-                for (f in list) {
-                    val i = c[f.path]
-                    if (i != null && i.size == f.size && i.mod == f.modified) known[f.path] = i
-                }
-                Pair(list, known)
+            loading = items.isEmpty()
+            val list = withContext(bg) {
+                if (cache == null) cache = ConcurrentHashMap(Analyzer.load(cacheFile))
+                val l = ArrayList<FileItem>()
+                l.addAll(Fs.media(app, Section.Images))
+                if (videos) l.addAll(Fs.media(app, Section.Videos))
+                l.sortByDescending { it.modified }
+                l
             }
-            items = res.first
-            infos = res.second
+            items = list
             loading = false
+            infoTick++
             recompute()
             analyzeMissing()
         }
     }
 
+    /** Neu laden erzwingen (z. B. Videos ein/aus). */
+    fun restart() {
+        job?.cancel()
+        job = null
+        open()
+    }
+
     private suspend fun analyzeMissing() {
         val c = cache ?: return
-        val known = infos
-        val todo = items.filter { it.kind() == Kind.Image && it.path !in known }
+        val all = items
+        val todo = withContext(bg) {
+            all.filter { f -> f.kind() == Kind.Image && fresh(c[f.path], f) == null }
+        }
         if (todo.isEmpty()) {
             progressText = ""
             return
         }
-        val gate = Semaphore(4)
-        val step = maxOf(400, todo.size / 5)
+        val step = maxOf(500, todo.size / 4)
         var done = 0
-        var since = 0
+        var sinceSave = 0
+        var sinceRecompute = 0
+        var lastUi = 0L
         try {
-            for (chunk in todo.chunked(40)) {
-                val res = withContext(Dispatchers.IO) {
+            for (chunk in todo.chunked(24)) {
+                val res = withContext(bg) {
                     coroutineScope {
-                        chunk.map { f ->
-                            async { gate.withPermit { Pair(f.path, Analyzer.analyze(f.path, f.size, f.modified)) } }
-                        }.awaitAll()
+                        chunk.map { f -> async { Pair(f.path, Analyzer.analyze(f.path, f.size, f.modified)) } }.awaitAll()
                     }
                 }
                 for ((p, i) in res) c[p] = i
-                infos = infos + res
                 done += chunk.size
-                since += chunk.size
-                progress = done.toFloat() / todo.size
-                progressText = "Bilder werden geprüft … $done von ${todo.size}"
-                if (since >= step) {
-                    since = 0
+                sinceSave += chunk.size
+                sinceRecompute += chunk.size
+                // Oberfläche nur alle 0,5 s aktualisieren, nicht nach jedem Bild
+                val now = SystemClock.uptimeMillis()
+                if (now - lastUi > 500 || done == todo.size) {
+                    lastUi = now
+                    progress = done.toFloat() / todo.size
+                    progressText = "Bilder werden geprüft … $done von ${todo.size} (wird gespeichert)"
+                    infoTick++
+                }
+                // Zwischenstand sichern: nach einem Abbruch geht es hier weiter
+                if (sinceSave >= 300) {
+                    sinceSave = 0
+                    saveCache()
+                }
+                if (sinceRecompute >= step) {
+                    sinceRecompute = 0
                     recompute()
                 }
             }
         } finally {
             progressText = ""
-            val keep = items.mapTo(HashSet()) { it.path }
-            val snap = HashMap<String, ImgInfo>()
-            for ((p, i) in c) if (p in keep) snap[p] = i
-            withContext(NonCancellable + Dispatchers.IO) { Analyzer.save(cacheFile, snap) }
+            withContext(NonCancellable) { saveCache() }
         }
+        infoTick++
         recompute()
     }
+
+    private suspend fun saveCache() {
+        val c = cache ?: return
+        val paths = items.mapTo(HashSet()) { it.path }
+        withContext(bg) {
+            val snap = HashMap<String, ImgInfo>()
+            for ((p, i) in c) if (p in paths) snap[p] = i
+            Analyzer.save(cacheFile, snap)
+        }
+    }
+
+    /** Info nur verwenden, wenn die Datei seitdem nicht verändert wurde. */
+    private fun fresh(i: ImgInfo?, f: FileItem): ImgInfo? =
+        if (i != null && i.size == f.size && i.mod == f.modified) i else null
 
     fun refreshSuggestions() {
         scope.launch { recompute() }
@@ -350,9 +398,9 @@ class Sorter(
 
     private suspend fun recompute() {
         val list = items
-        val inf = infos
+        val c = cache ?: return
         val o = SortOpts(useDark, useDup, useBlur, useShots)
-        suggestions = withContext(Dispatchers.Default) { compute(list, inf, o) }
+        suggestions = withContext(bg) { compute(list, c, o) }
     }
 
     private fun compute(list: List<FileItem>, inf: Map<String, ImgInfo>, o: SortOpts): Map<String, Suggestion> {
@@ -363,7 +411,7 @@ class Sorter(
 
         // 1) Fast schwarz / fast leer
         for (f in list) {
-            val i = inf[f.path] ?: continue
+            val i = fresh(inf[f.path], f) ?: continue
             if (!i.readable) continue
             val dark = i.mean < 24 && i.std < 14
             val blank = i.std < 5
@@ -377,7 +425,9 @@ class Sorter(
             }
         }
 
-        // 2) Doppelte & ähnliche: das beste Bild der Gruppe bleibt, die anderen werden vorgeschlagen
+        // 2) Doppelte & ähnliche: das beste Bild der Gruppe bleibt, die anderen werden vorgeschlagen.
+        // Schnell statt "jedes mit jedem": Hash in 6 Blöcke teilen. Bei höchstens 5 abweichenden Bits
+        // ist mindestens ein Block identisch, also nur Bilder mit gleichem Block vergleichen.
         if (o.dup && sim.size >= 2) {
             val n = sim.size
             val hashes = LongArray(n) { simInfo[it].dhash }
@@ -390,13 +440,28 @@ class Sorter(
                 }
                 return a
             }
-            for (i in 0 until n) {
-                val hi = hashes[i]
-                for (j in i + 1 until n) {
-                    if (java.lang.Long.bitCount(hi xor hashes[j]) <= 5) {
-                        val a = find(i)
-                        val b = find(j)
-                        if (a != b) parent[a] = b
+            val shifts = intArrayOf(0, 11, 22, 33, 44, 54)
+            val widths = intArrayOf(11, 11, 11, 11, 10, 10)
+            for (b in 0 until 6) {
+                val mask = (1L shl widths[b]) - 1L
+                val buckets = HashMap<Int, ArrayList<Int>>()
+                for (i in 0 until n) {
+                    val key = ((hashes[i] ushr shifts[b]) and mask).toInt()
+                    buckets.getOrPut(key) { ArrayList() }.add(i)
+                }
+                for (bucket in buckets.values) {
+                    if (bucket.size < 2) continue
+                    for (x in 0 until bucket.size) {
+                        val i = bucket[x]
+                        val hi = hashes[i]
+                        for (y in x + 1 until bucket.size) {
+                            val j = bucket[y]
+                            if (java.lang.Long.bitCount(hi xor hashes[j]) <= 5) {
+                                val ra = find(i)
+                                val rb = find(j)
+                                if (ra != rb) parent[ra] = rb
+                            }
+                        }
                     }
                 }
             }
@@ -430,7 +495,7 @@ class Sorter(
                 out[f.path] = Suggestion(SortReason.OldShot)
                 continue
             }
-            val i = inf[f.path] ?: continue
+            val i = fresh(inf[f.path], f) ?: continue
             if (o.blur && i.readable && i.std > 25 && i.sharp < 40) out[f.path] = Suggestion(SortReason.Blurry)
         }
         return out
