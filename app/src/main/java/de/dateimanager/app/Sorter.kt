@@ -29,7 +29,11 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class SortVerdict { Keep, Later }
 
-enum class SortAction { Keep, Later, Delete }
+/** DeleteBoth = Karte und ihr "bleibt"-Partner zusammen in den Papierkorb (nach unten wischen). */
+enum class SortAction { Keep, Later, Delete, DeleteBoth }
+
+/** Rückmeldung oben im Ausmisten (mit "Rückgängig"). */
+class SortFeedback(val id: Long, val text: String, val argb: Long, val canUndo: Boolean)
 
 enum class SortMode(val label: String) {
     Suggest("Vorschläge"), Open("Alle offen"), Later("Später"), Kept("Behalten")
@@ -162,6 +166,30 @@ class Sorter(
         userPaused = true
         job?.cancel()
     }
+
+    /** Ähnliche/Doppelte als Paar zeigen (kleines "bleibt"-Bild, Tauschen, Beide weg). Aus = einfach alle Bilder einzeln. */
+    var pairs by mutableStateOf(prefs.getBoolean("sort_pairs", true))
+        private set
+
+    fun updatePairs(v: Boolean) {
+        pairs = v
+        prefs.edit().putBoolean("sort_pairs", v).apply()
+    }
+
+    var feedback by mutableStateOf<SortFeedback?>(null)
+        private set
+    private var feedbackId = 0L
+
+    private fun say(text: String, argb: Long, undo: Boolean = true) {
+        feedback = SortFeedback(++feedbackId, text, argb, undo)
+    }
+
+    fun clearFeedback(id: Long) {
+        if (feedback?.id == id) feedback = null
+    }
+
+    /** Partner, der bei dieser Karte als "bleibt" gezeigt wird (nur wenn Paare an). */
+    fun pairPartner(p: String): String? = if (pairs) activeSuggestion(p)?.partner else null
 
     fun updateFullscreen(v: Boolean) {
         fullscreen = v
@@ -682,16 +710,30 @@ class Sorter(
         if (front == f.path) front = null
         markGone(listOf(f.path))
         if (a == SortAction.Delete) return delete(listOf(f))
+        if (a == SortAction.DeleteBoth) return deleteBoth(f)
         val v = if (a == SortAction.Keep) SortVerdict.Keep else SortVerdict.Later
         val prev = verdicts[f.path]
         verdicts = (verdicts - f.path) + (f.path to v)
         saveVerdicts()
         push(SortStep(listOf(f), listOf(prev), null))
+        if (v == SortVerdict.Keep) say("Behalten", 0xFF43A047) else say("Für später gemerkt", 0xFFFFA000)
         return true
     }
 
+    /** Karte und ihr Partnerbild zusammen löschen – ein Schritt, ein "Rückgängig". */
+    fun deleteBoth(f: FileItem): Boolean {
+        val p = pairPartner(f.path)
+        val other = if (p != null) item(p) else null
+        if (other == null) return delete(listOf(f))
+        return delete(listOf(f, other), "Beide gelöscht")
+    }
+
+    /** Löschvorgänge, die noch im Hintergrund laufen (für ein sicheres "Rückgängig"). */
+    private var pendingDeletes = 0
+    private var undoQueued = 0
+
     /** Verschiebt in den Papierkorb (wiederherstellbar). */
-    fun delete(list: List<FileItem>): Boolean {
+    fun delete(list: List<FileItem>, label: String? = null): Boolean {
         val ok = list.filter { !marks.isProtected(it.path) }
         if (ok.isEmpty()) {
             unmarkGone(list.map { it.path })
@@ -703,6 +745,8 @@ class Sorter(
         val prevMap = HashMap<String, SortVerdict?>()
         for (f in ok) prevMap[f.path] = verdicts[f.path]
         hidden = hidden + paths
+        say(label ?: if (ok.size == 1) "In den Papierkorb" else "${ok.size} in den Papierkorb", 0xFFE53935)
+        pendingDeletes++
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 val trashed = Trash.moveToTrashGetPaths(roots(), ok.map { File(it.path) })
@@ -730,6 +774,12 @@ class Sorter(
                 freedBytes += done.sumOf { it.size }
                 push(SortStep(done, done.map { prevMap[it.path] }, res.first))
             }
+            pendingDeletes--
+            // "Rückgängig" wurde gedrückt, während noch gelöscht wurde: jetzt ausführen
+            if (undoQueued > 0 && pendingDeletes == 0) {
+                undoQueued--
+                undo()
+            }
         }
         return true
     }
@@ -745,12 +795,19 @@ class Sorter(
                 if (!delete(listOf(big))) return false
                 repoint(big.path, small.path)
                 decide(small, SortAction.Keep)
+                say("Großes gelöscht · kleines bleibt", 0xFFE53935)
                 true
+            }
+            SortAction.DeleteBoth -> {
+                markGone(listOf(small.path, big.path))
+                delete(listOf(small, big), "Beide gelöscht")
             }
             // Beide behalten
             SortAction.Keep -> {
                 decide(big, SortAction.Keep)
-                decide(small, SortAction.Keep)
+                val ok = decide(small, SortAction.Keep)
+                say("Beide behalten", 0xFF43A047)
+                ok
             }
             SortAction.Later -> decide(small, SortAction.Later)
         }
@@ -767,7 +824,13 @@ class Sorter(
     }
 
     fun undo() {
+        if (pendingDeletes > 0) {
+            // Löschen läuft noch – Rückgängig danach ausführen
+            undoQueued++
+            return
+        }
         val step = steps.removeLastOrNull() ?: return
+        say("Zurückgeholt", 0xFF1E88E5, undo = false)
         canUndo = steps.isNotEmpty()
         unmarkGone(step.items.map { it.path })
         val t = step.trash

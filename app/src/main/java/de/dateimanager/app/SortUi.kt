@@ -96,6 +96,12 @@ import androidx.compose.runtime.LaunchedEffect
 import coil.request.ImageRequest
 import coil.size.Scale
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import kotlinx.coroutines.delay
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -106,6 +112,7 @@ private val SORT_RED = Color(0xFFE53935)
 private val SORT_GREEN = Color(0xFF43A047)
 private val SORT_AMBER = Color(0xFFFFA000)
 private val SORT_GREY = Color(0xFF757575)
+private val SORT_DARKRED = Color(0xFFB71C1C)
 
 private class CardMotion {
     val x = Animatable(0f)
@@ -143,7 +150,8 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
     val motion = remember(top?.path) { CardMotion() }
     // Tauschen: großes und kleines ("bleibt") Bild wechseln
     var swapped by remember(top?.path) { mutableStateOf(false) }
-    val topPartner = top?.let { s.activeSuggestion(it.path)?.partner }
+    val topPartner = top?.let { s.pairPartner(it.path) }
+    var showFilter by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     // Vorladen: nächste Karten und das Partnerbild in Kartengröße (für sofortiges Tauschen)
     val ahead = win.drop(1).take(4).map { it.path } + listOfNotNull(topPartner)
@@ -163,6 +171,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                 SortAction.Delete -> motion.x.animateTo(-w * 1.3f, tween(150))
                 SortAction.Keep -> motion.x.animateTo(w * 1.3f, tween(150))
                 SortAction.Later -> motion.y.animateTo(-h * 1.3f, tween(150))
+                SortAction.DeleteBoth -> motion.y.animateTo(h * 1.3f, tween(150))
             }
             val ok = if (big != null) s.decideSwapped(t, big, a) else s.decide(t, a)
             if (!ok) {
@@ -190,60 +199,36 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.size(8.dp))
                 }
+                IconButton(onClick = { showFilter = true }) {
+                    Icon(Icons.Default.FilterList, "Filter")
+                }
                 IconButton(onClick = { s.updateFullscreen(false) }) {
                     Icon(Icons.Default.FullscreenExit, "Vollbild beenden")
                 }
             }
         } else {
-        // Modus: Vorschläge / Alle offen / Später / Behalten
+        // Eine Zeile: Vollbild + Filter (Stapel, Grund, Quelle, Paare – alles im Filter-Fenster)
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilledTonalIconButton(onClick = { s.updateFullscreen(true) }) {
                 Icon(Icons.Default.Fullscreen, "Vollbild")
             }
-            for (m in SortMode.values()) {
-                FilterChip(
-                    selected = s.mode == m,
-                    onClick = {
-                        s.mode = m
-                        s.reason = null
-                    },
-                    label = { Text(m.label + "  " + (s.counts[m] ?: 0)) },
-                    leadingIcon = { Icon(modeIcon(m), null, Modifier.size(18.dp)) }
-                )
-            }
-        }
-
-        // Quelle und Gründe
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val sc = s.sourceCounts
-            val srcs = SortSource.values().filter { it == SortSource.All || it == s.source || (sc[it] ?: 0) > 0 }
-            AdvDropdown(
-                (if (s.source == SortSource.All) "Quelle: alle" else s.source.label) + "  ▾",
-                srcs.map { it.label + "  " + (sc[it] ?: 0) }
-            ) { i ->
-                s.source = srcs[i]
-                s.reason = null
-            }
-            if (s.mode == SortMode.Suggest) {
-                val rc = s.reasonCounts
-                for (r in SortReason.values()) {
-                    val n = rc[r] ?: 0
-                    if (n == 0 && s.reason != r) continue
-                    FilterChip(
-                        selected = s.reason == r,
-                        onClick = { s.reason = if (s.reason == r) null else r },
-                        label = { Text(r.label + "  " + n) },
-                        leadingIcon = { Box(Modifier.size(10.dp).background(Color(r.argb), CircleShape)) }
+            FilterChip(
+                selected = s.reason != null || s.source != SortSource.All || s.mode != SortMode.Open,
+                onClick = { showFilter = true },
+                label = {
+                    Text(
+                        filterSummary(s) + "  ·  " + s.deckCount,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
+                },
+                leadingIcon = { Icon(Icons.Default.FilterList, null, Modifier.size(18.dp)) },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         val r = s.reason
@@ -344,6 +329,9 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                                             actNow(SortAction.Keep)
                                         } else if (y < -h * 0.2f && abs(y) > abs(x)) {
                                             actNow(SortAction.Later)
+                                        } else if (y > h * 0.2f && abs(y) > abs(x) && topPartner != null) {
+                                            // Nach unten: Karte UND "bleibt"-Bild löschen
+                                            actNow(SortAction.DeleteBoth)
                                         } else {
                                             scope.launch {
                                                 launch { motion.x.animateTo(0f, spring()) }
@@ -373,8 +361,37 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                         swapped = swapped,
                         onSwap = { swapped = !swapped },
                         stampX = { motion.x.value / (w * 0.3f) },
-                        stampY = { -motion.y.value / (h * 0.2f) }
+                        stampY = { -motion.y.value / (h * 0.2f) },
+                        stampDown = { if (topPartner != null) motion.y.value / (h * 0.2f) else 0f }
                     )
+                }
+            }
+
+            // Rückmeldung oben: was gerade passiert ist, mit "Rückgängig"
+            val fb = s.feedback
+            if (fb != null) {
+                LaunchedEffect(fb.id) {
+                    delay(3500)
+                    s.clearFeedback(fb.id)
+                }
+                Row(
+                    Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xEE202020))
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(10.dp).background(Color(fb.argb), CircleShape))
+                    Spacer(Modifier.size(8.dp))
+                    Text(fb.text, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    if (fb.canUndo) {
+                        TextButton(onClick = {
+                            s.clearFeedback(fb.id)
+                            s.undo()
+                        }) { Text("Rückgängig", color = Color(0xFF90CAF9)) }
+                    } else {
+                        Spacer(Modifier.size(14.dp).padding(vertical = 18.dp))
+                    }
                 }
             }
         }
@@ -389,8 +406,13 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
             RoundAction(Icons.Default.Delete, "Weg", 72.dp, SORT_RED, top != null) { act(SortAction.Delete) }
             RoundAction(Icons.Default.Schedule, "Später", 60.dp, SORT_AMBER, top != null) { act(SortAction.Later) }
             RoundAction(Icons.Default.Check, "Behalten", 72.dp, SORT_GREEN, top != null) { act(SortAction.Keep) }
+            if (topPartner != null) {
+                RoundAction(Icons.Default.DeleteSweep, "Beide weg", 52.dp, SORT_DARKRED, true) { act(SortAction.DeleteBoth) }
+            }
         }
     }
+
+    if (showFilter) FilterDialog(s) { showFilter = false }
 
     if (s.blocking || (s.loading && s.items.isEmpty())) BlockingDialog(s)
 
@@ -414,11 +436,12 @@ private fun SortCard(
     swapped: Boolean = false,
     onSwap: (() -> Unit)? = null,
     stampX: () -> Float = { 0f },
-    stampY: () -> Float = { 0f }
+    stampY: () -> Float = { 0f },
+    stampDown: () -> Float = { 0f }
 ) {
     val ctx = LocalContext.current
     val sug = s.activeSuggestion(f.path)
-    val partner = sug?.partner
+    val partner = s.pairPartner(f.path)
     // Groß = soll weg, klein = bleibt. Nach dem Tauschen umgekehrt.
     val bigItem = if (swapped && partner != null) (s.item(partner) ?: f) else f
     val smallPath = if (swapped && partner != null) f.path else partner
@@ -513,6 +536,7 @@ private fun SortCard(
         Stamp("BEHALTEN", SORT_GREEN) { stampX() }
         Stamp("WEG", SORT_RED) { -stampX() }
         Stamp("SPÄTER", SORT_AMBER) { stampY() }
+        Stamp("BEIDE WEG", SORT_DARKRED) { stampDown() }
     }
 }
 
@@ -803,3 +827,129 @@ private fun cardRequest(ctx: Context, path: String, px: IntSize): ImageRequest =
         .scale(Scale.FIT)
         .crossfade(false)
         .build()
+
+/** Kurzbeschreibung des aktiven Filters, z. B. "Vorschläge · Ähnlich · WhatsApp". */
+private fun filterSummary(s: Sorter): String {
+    val parts = ArrayList<String>()
+    parts.add(s.mode.label)
+    s.reason?.let { parts.add(it.label) }
+    if (s.source != SortSource.All) parts.add(s.source.label)
+    return parts.joinToString(" · ")
+}
+
+/** Ein Fenster für alles: Stapel, Grund, Quelle und Paare. Auch im Vollbild erreichbar. */
+@Composable
+private fun FilterDialog(s: Sorter, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(20.dp)
+            ) {
+                Text("Filter", style = MaterialTheme.typography.headlineSmall)
+
+                FilterHeader("Stapel")
+                FlowChips {
+                    for (m in SortMode.values()) {
+                        FilterChip(
+                            selected = s.mode == m && (m != SortMode.Suggest || s.reason == null),
+                            onClick = {
+                                s.mode = m
+                                s.reason = null
+                            },
+                            label = { Text(m.label + "  " + (s.counts[m] ?: 0)) },
+                            leadingIcon = { Icon(modeIcon(m), null, Modifier.size(18.dp)) }
+                        )
+                    }
+                }
+
+                val rc = s.reasonCounts
+                if (rc.isNotEmpty()) {
+                    FilterHeader("Nur Vorschläge mit Grund")
+                    FlowChips {
+                        for (r in SortReason.values()) {
+                            val n = rc[r] ?: 0
+                            if (n == 0 && s.reason != r) continue
+                            FilterChip(
+                                selected = s.reason == r,
+                                onClick = {
+                                    if (s.reason == r) {
+                                        s.reason = null
+                                    } else {
+                                        s.mode = SortMode.Suggest
+                                        s.reason = r
+                                    }
+                                },
+                                label = { Text(r.label + "  " + n) },
+                                leadingIcon = { Box(Modifier.size(10.dp).background(Color(r.argb), CircleShape)) }
+                            )
+                        }
+                    }
+                }
+
+                FilterHeader("Quelle")
+                val sc = s.sourceCounts
+                FlowChips {
+                    for (src in SortSource.values()) {
+                        val n = sc[src] ?: 0
+                        if (src != SortSource.All && n == 0 && s.source != src) continue
+                        FilterChip(
+                            selected = s.source == src,
+                            onClick = { s.source = src },
+                            label = { Text(src.label + "  " + n) }
+                        )
+                    }
+                }
+
+                FilterHeader("Anzeige")
+                Row(
+                    Modifier.fillMaxWidth().clickable { s.updatePairs(!s.pairs) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Ähnliche als Paar zeigen", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (s.pairs) "Kleines „bleibt“-Bild, Tauschen, nach unten = beide weg"
+                            else "Aus: einfach alle Bilder einzeln, ohne Paare",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = s.pairs, onCheckedChange = { s.updatePairs(it) })
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = {
+                        s.mode = SortMode.Open
+                        s.reason = null
+                        s.source = SortSource.All
+                    }) { Text("Zurücksetzen") }
+                    Spacer(Modifier.size(8.dp))
+                    Button(onClick = onClose) { Text("Fertig") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 16.dp, bottom = 6.dp)
+    )
+}
+
+/** Chips, die automatisch in die nächste Zeile umbrechen. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowChips(content: @Composable () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) { content() }
+}
