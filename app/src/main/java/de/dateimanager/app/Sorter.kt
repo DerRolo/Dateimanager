@@ -229,12 +229,48 @@ class Sorter(
         val counts: Map<SortMode, Int>,
         val reasonCounts: Map<SortReason, Int>,
         val sourceCounts: Map<SortSource, Int>,
-        val alive: Set<String>,
+        val byPath: Map<String, FileItem>,
         val ready: Boolean
     )
 
-    var view by mutableStateOf(SortView(emptyList(), emptyMap(), emptyMap(), emptyMap(), emptySet(), false))
+    var view by mutableStateOf(SortView(emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), false))
         private set
+
+    /**
+     * Sofort ausgeblendete Karten (Pfad -> Aktionsnummer). Die Karte verschwindet direkt beim Wischen,
+     * ohne auf die Neuberechnung im Hintergrund zu warten. Wird aufgeräumt, sobald die Berechnung nachgezogen hat.
+     */
+    var instantGone by mutableStateOf<Map<String, Long>>(emptyMap())
+        private set
+    private var actionSeq = 0L
+
+    private fun markGone(paths: Collection<String>) {
+        actionSeq++
+        val m = HashMap(instantGone)
+        for (p in paths) m[p] = actionSeq
+        instantGone = m
+    }
+
+    private fun unmarkGone(paths: Collection<String>) {
+        if (instantGone.isEmpty()) return
+        instantGone = instantGone - paths.toSet()
+    }
+
+    /** Die nächsten n Karten (ohne gerade weggewischte). Billig: läuft nur bis n Treffer. */
+    fun deckWindow(n: Int): List<FileItem> {
+        val gone = instantGone
+        val out = ArrayList<FileItem>(n)
+        for (f in view.deck) {
+            if (f.path in gone) continue
+            out.add(f)
+            if (out.size >= n) break
+        }
+        return out
+    }
+
+    val deckCount: Int get() = (view.deck.size - instantGone.size).coerceAtLeast(0)
+
+    fun item(p: String): FileItem? = view.byPath[p]
 
     val deck: List<FileItem> get() = view.deck
     val counts: Map<SortMode, Int> get() = view.counts
@@ -249,7 +285,7 @@ class Sorter(
     fun activeSuggestion(p: String): Suggestion? {
         val s = suggestions[p] ?: return null
         val partner = s.partner
-        if (partner != null && (partner !in view.alive || partner in hidden)) return null
+        if (partner != null && (partner !in view.byPath || partner in hidden)) return null
         return s
     }
 
@@ -263,12 +299,13 @@ class Sorter(
         val source: SortSource,
         val reason: SortReason?,
         val fav: Set<String>,
-        val locked: Set<String>
+        val locked: Set<String>,
+        val seq: Long
     )
 
     private fun buildView(i: SortInputs): SortView {
-        val alive = HashSet<String>(i.items.size * 2)
-        for (f in i.items) alive.add(f.path)
+        val alive = HashMap<String, FileItem>(i.items.size * 2)
+        for (f in i.items) alive[f.path] = f
         val lockedPrefixes = i.locked.map { "$it/" }
         fun excl(p: String): Boolean {
             if (p in i.fav || p in i.locked) return true
@@ -290,7 +327,7 @@ class Sorter(
         val sourceCounts = HashMap<SortSource, Int>()
         val openList = ArrayList<FileItem>()
         val sugList = ArrayList<Pair<FileItem, Suggestion>>()
-        val byPath = HashMap<String, FileItem>()
+        val verdictItems = HashMap<String, FileItem>()
         for (f in i.items) {
             val p = f.path
             if (p in i.hidden) continue
@@ -305,11 +342,11 @@ class Sorter(
             when (v) {
                 SortVerdict.Keep -> {
                     kept++
-                    byPath[p] = f
+                    verdictItems[p] = f
                 }
                 SortVerdict.Later -> {
                     later++
-                    byPath[p] = f
+                    verdictItems[p] = f
                 }
                 null -> if (!ex) {
                     open++
@@ -336,7 +373,7 @@ class Sorter(
             SortMode.Later, SortMode.Kept -> {
                 val want = if (i.mode == SortMode.Later) SortVerdict.Later else SortVerdict.Keep
                 val out = ArrayList<FileItem>()
-                for ((k, v) in i.verdicts) if (v == want) byPath[k]?.let { out.add(it) }
+                for ((k, v) in i.verdicts) if (v == want) verdictItems[k]?.let { out.add(it) }
                 out
             }
         }
@@ -361,10 +398,13 @@ class Sorter(
             snapshotFlow {
                 SortInputs(
                     items, verdicts, suggestions, hidden, front, mode, source, reason,
-                    marks.favorites, marks.locked
+                    marks.favorites, marks.locked, actionSeq
                 )
             }.collectLatest { inp ->
                 view = withContext(Dispatchers.Default) { buildView(inp) }
+                // Was die Berechnung schon berücksichtigt hat, muss nicht mehr extra ausgeblendet werden
+                val seq = inp.seq
+                if (instantGone.isNotEmpty()) instantGone = instantGone.filterValues { it > seq }
             }
         }
     }
@@ -640,6 +680,7 @@ class Sorter(
     /** Gibt false zurück, wenn nichts passiert ist (die Karte bleibt dann liegen). */
     fun decide(f: FileItem, a: SortAction): Boolean {
         if (front == f.path) front = null
+        markGone(listOf(f.path))
         if (a == SortAction.Delete) return delete(listOf(f))
         val v = if (a == SortAction.Keep) SortVerdict.Keep else SortVerdict.Later
         val prev = verdicts[f.path]
@@ -653,9 +694,11 @@ class Sorter(
     fun delete(list: List<FileItem>): Boolean {
         val ok = list.filter { !marks.isProtected(it.path) }
         if (ok.isEmpty()) {
+            unmarkGone(list.map { it.path })
             toast("Gesperrt – wird nicht gelöscht")
             return false
         }
+        markGone(ok.map { it.path })
         val paths = ok.map { it.path }
         val prevMap = HashMap<String, SortVerdict?>()
         for (f in ok) prevMap[f.path] = verdicts[f.path]
@@ -672,6 +715,7 @@ class Sorter(
             val failed = paths.filter { it !in gone }
             if (failed.isNotEmpty()) {
                 hidden = hidden - failed.toSet()
+                unmarkGone(failed)
                 toast("${failed.size} konnten nicht verschoben werden")
             }
             if (gone.isNotEmpty()) {
@@ -690,9 +734,42 @@ class Sorter(
         return true
     }
 
+    /**
+     * Getauscht: das große Bild (bisher "bleibt") soll weg bzw. bleiben, das kleine wird zum neuen Original.
+     * big = großes Bild, small = Karte aus dem Stapel (jetzt klein angezeigt).
+     */
+    fun decideSwapped(small: FileItem, big: FileItem, a: SortAction): Boolean {
+        return when (a) {
+            SortAction.Delete -> {
+                // Das kleine wird das neue Original der Gruppe, das große geht in den Papierkorb
+                if (!delete(listOf(big))) return false
+                repoint(big.path, small.path)
+                decide(small, SortAction.Keep)
+                true
+            }
+            // Beide behalten
+            SortAction.Keep -> {
+                decide(big, SortAction.Keep)
+                decide(small, SortAction.Keep)
+            }
+            SortAction.Later -> decide(small, SortAction.Later)
+        }
+    }
+
+    /** Alle Vorschläge, deren Original old war, zeigen jetzt auf new; new selbst ist kein Vorschlag mehr. */
+    private fun repoint(old: String, new: String) {
+        val out = HashMap<String, Suggestion>(suggestions.size)
+        for ((p, sg) in suggestions) {
+            if (p == new) continue
+            out[p] = if (sg.partner == old) sg.copy(partner = new) else sg
+        }
+        suggestions = out
+    }
+
     fun undo() {
         val step = steps.removeLastOrNull() ?: return
         canUndo = steps.isNotEmpty()
+        unmarkGone(step.items.map { it.path })
         val t = step.trash
         if (t == null) {
             var v = verdicts

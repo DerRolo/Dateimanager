@@ -95,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import coil.request.ImageRequest
 import coil.size.Scale
+import androidx.compose.material.icons.filled.SwapHoriz
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -135,11 +136,17 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
     var bulk by remember { mutableStateOf<List<FileItem>?>(null) }
     var area by remember { mutableStateOf(IntSize.Zero) }
     val deck = s.deck
-    val top = deck.firstOrNull()
-    val next = deck.getOrNull(1)
+    // Nur die nächsten Karten – gerade weggewischte sind sofort raus, ohne auf die Neuberechnung zu warten
+    val win = s.deckWindow(6)
+    val top = win.firstOrNull()
+    val next = win.getOrNull(1)
     val motion = remember(top?.path) { CardMotion() }
+    // Tauschen: großes und kleines ("bleibt") Bild wechseln
+    var swapped by remember(top?.path) { mutableStateOf(false) }
+    val topPartner = top?.let { s.activeSuggestion(it.path)?.partner }
     val ctx = LocalContext.current
-    val ahead = deck.drop(1).take(4).map { it.path }
+    // Vorladen: nächste Karten und das Partnerbild in Kartengröße (für sofortiges Tauschen)
+    val ahead = win.drop(1).take(4).map { it.path } + listOfNotNull(topPartner)
     LaunchedEffect(ahead, area) {
         if (area.width > 0) for (p in ahead) loader.enqueue(cardRequest(ctx, p, area))
     }
@@ -150,13 +157,15 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
         motion.busy = true
         val w = area.width.toFloat().coerceAtLeast(1f)
         val h = area.height.toFloat().coerceAtLeast(1f)
+        val big = if (swapped && topPartner != null) s.item(topPartner) else null
         scope.launch {
             when (a) {
-                SortAction.Delete -> motion.x.animateTo(-w * 1.5f, tween(220))
-                SortAction.Keep -> motion.x.animateTo(w * 1.5f, tween(220))
-                SortAction.Later -> motion.y.animateTo(-h * 1.5f, tween(220))
+                SortAction.Delete -> motion.x.animateTo(-w * 1.3f, tween(150))
+                SortAction.Keep -> motion.x.animateTo(w * 1.3f, tween(150))
+                SortAction.Later -> motion.y.animateTo(-h * 1.3f, tween(150))
             }
-            if (!s.decide(t, a)) {
+            val ok = if (big != null) s.decideSwapped(t, big, a) else s.decide(t, a)
+            if (!ok) {
                 motion.x.snapTo(0f)
                 motion.y.snapTo(0f)
                 motion.busy = false
@@ -172,7 +181,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    s.mode.label + " · " + deck.size,
+                    s.mode.label + " · " + s.deckCount,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -238,14 +247,14 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
         }
 
         val r = s.reason
-        if (s.mode == SortMode.Suggest && r != null && deck.size > 1) {
+        if (s.mode == SortMode.Suggest && r != null && s.deckCount > 1) {
             OutlinedButton(
-                onClick = { bulk = deck },
+                onClick = { bulk = deck.filter { it.path !in s.instantGone } },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
             ) {
                 Icon(Icons.Default.Delete, null, tint = SORT_RED)
                 Spacer(Modifier.size(8.dp))
-                Text("Alle ${deck.size} „${r.label}“ prüfen & löschen")
+                Text("Alle ${s.deckCount} „${r.label}“ prüfen & löschen")
             }
         }
 
@@ -310,6 +319,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                     val w = area.width.toFloat().coerceAtLeast(1f)
                     val h = area.height.toFloat().coerceAtLeast(1f)
                     val actNow by rememberUpdatedState(act)
+                    val tapTarget by rememberUpdatedState(if (swapped && topPartner != null) topPartner else top.path)
                     SortCard(
                         f = top,
                         s = s,
@@ -321,7 +331,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                                 rotationZ = motion.x.value / w * 12f
                             }
                             .pointerInput(top.path) {
-                                detectTapGestures(onTap = { onPreview(top.path) })
+                                detectTapGestures(onTap = { onPreview(tapTarget) })
                             }
                             .pointerInput(top.path, area) {
                                 detectDragGestures(
@@ -360,6 +370,8 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                             },
                         onPreview = onPreview,
                         px = area,
+                        swapped = swapped,
+                        onSwap = { swapped = !swapped },
                         stampX = { motion.x.value / (w * 0.3f) },
                         stampY = { -motion.y.value / (h * 0.2f) }
                     )
@@ -399,22 +411,28 @@ private fun SortCard(
     modifier: Modifier,
     onPreview: (String) -> Unit,
     px: IntSize,
+    swapped: Boolean = false,
+    onSwap: (() -> Unit)? = null,
     stampX: () -> Float = { 0f },
     stampY: () -> Float = { 0f }
 ) {
     val ctx = LocalContext.current
     val sug = s.activeSuggestion(f.path)
-    val info = s.info(f.path)
-    val req = remember(f.path, px) { cardRequest(ctx, f.path, px) }
+    val partner = sug?.partner
+    // Groß = soll weg, klein = bleibt. Nach dem Tauschen umgekehrt.
+    val bigItem = if (swapped && partner != null) (s.item(partner) ?: f) else f
+    val smallPath = if (swapped && partner != null) f.path else partner
+    val info = s.info(bigItem.path)
+    val req = remember(bigItem.path, px) { cardRequest(ctx, bigItem.path, px) }
     Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF111111))) {
         AsyncImage(
             model = req,
             imageLoader = loader,
-            contentDescription = f.name,
+            contentDescription = bigItem.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        if (f.kind() == Kind.Video) {
+        if (bigItem.kind() == Kind.Video) {
             Icon(
                 Icons.Default.PlayCircle, null,
                 tint = Color(0xD9FFFFFF),
@@ -435,20 +453,32 @@ private fun SortCard(
         }
 
         // Bei Doppelt/Ähnlich: dieses Bild bleibt
-        val partner = sug?.partner
-        if (partner != null) {
+        if (smallPath != null) {
             Column(
-                Modifier.align(Alignment.TopEnd).padding(10.dp).clickable { onPreview(partner) },
+                Modifier.align(Alignment.TopEnd).padding(10.dp)
+                    .clickable { if (onSwap != null) onSwap() else onPreview(smallPath) },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AsyncImage(
-                    model = File(partner),
-                    imageLoader = loader,
-                    contentDescription = "Bleibt erhalten",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp))
-                        .border(2.dp, Color.White, RoundedCornerShape(10.dp))
-                )
+                Box {
+                    AsyncImage(
+                        model = File(smallPath),
+                        imageLoader = loader,
+                        contentDescription = "Bleibt erhalten – antippen zum Tauschen",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp))
+                            .border(2.dp, Color.White, RoundedCornerShape(10.dp))
+                    )
+                    if (onSwap != null) {
+                        // Tausch-Symbol: antippen = groß und klein wechseln
+                        Box(
+                            Modifier.align(Alignment.BottomStart).padding(3.dp).size(24.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
                 Text(
                     "bleibt",
                     color = Color.White,
@@ -466,10 +496,10 @@ private fun SortCard(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
                 .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 14.dp)
         ) {
-            Text(s.sourceOf(f.path).label, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Text(s.sourceOf(bigItem.path).label, color = Color.White, style = MaterialTheme.typography.titleMedium)
             val parts = ArrayList<String>()
-            parts.add(Fs.formatDate(f.modified))
-            parts.add(Fs.formatSize(f.size))
+            parts.add(Fs.formatDate(bigItem.modified))
+            parts.add(Fs.formatSize(bigItem.size))
             if (info != null && info.w > 0) parts.add("${info.w}×${info.h}")
             Text(
                 parts.joinToString(" · "),
