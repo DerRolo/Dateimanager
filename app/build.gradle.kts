@@ -13,6 +13,9 @@ android {
         targetSdk = 34
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
         versionName = project.findProperty("appVersionName") as String? ?: "1"
+        // Woher Updates kommen (owner/repo), setzt der GitHub-Workflow. Leer = lokaler Build ohne Updates.
+        val repo = (project.findProperty("appRepo") as String?) ?: ""
+        buildConfigField("String", "GITHUB_REPO", "\"$repo\"")
     }
 
     // Feste Signatur, damit Updates über die alte Installation drüberinstalliert werden können

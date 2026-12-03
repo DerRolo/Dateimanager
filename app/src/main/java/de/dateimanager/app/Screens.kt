@@ -811,6 +811,8 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
         )
     }
 
+    UpdateHost(vm.updates)
+
     val sortPath = sortPreviewPath
     if (sortPath != null) {
         ImageViewer(paths = listOf(sortPath), start = sortPath, loader = loader, onClose = { sortPreviewPath = null })

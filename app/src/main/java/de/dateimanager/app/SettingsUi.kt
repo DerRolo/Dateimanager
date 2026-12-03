@@ -72,6 +72,9 @@ fun SettingsScreen(vm: FmViewModel) {
     val s = vm.sorter
     var confirmReset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        SettingsHeader("Update")
+        UpdateSettings(vm.updates)
+
         SettingsHeader("Beim Öffnen der App")
         ChipLine(
             options = FmViewModel.START_CHOICES.map { it.title },
@@ -111,14 +114,6 @@ fun SettingsScreen(vm: FmViewModel) {
         OptionRowWide(Icons.Default.Refresh, "„Behalten“ und „Später“ zurücksetzen") { confirmReset = true }
         OptionRowWide(Icons.Default.Delete, "Papierkorb öffnen") { vm.selectSection(Section.Trash) }
 
-        Spacer(Modifier.size(24.dp))
-        Text(
-            "Version ${BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        )
     }
 
     if (confirmReset) {

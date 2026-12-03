@@ -26,3 +26,11 @@ Reiter **Ausmisten**: Bilder einzeln als Karte.
 - Einstellungen → „Beim Öffnen der App“ → **Ausmisten**, wenn die App direkt damit starten soll.
 
 Regeln für Weiterentwicklung: siehe `AI_RULES.md`.
+
+## Updates in der App
+Einstellungen → **Update** (darunter die installierte Version). Tippen = jetzt suchen.
+- Neue Version gefunden → Pop-up mit Änderungen: **Installieren** / Später / Überspringen.
+- **Alle Versionen & Änderungen**: Liste aller Releases, die neueste ist markiert und vorgeschlagen.
+- Beim Start wird automatisch gesucht (höchstens alle 6 Stunden, abschaltbar).
+- Quelle sind die GitHub-Releases, die der Build-Workflow bei jedem Push anlegt (Repo muss öffentlich sein).
+- Beim ersten Mal fragt Android, ob die App Updates installieren darf („Aus dieser Quelle zulassen“).

@@ -105,6 +105,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
     var pdfQuick by mutableStateOf(prefs.getBoolean("pdf_quick", true))
     val marks = Marks(prefs)
     val sorter = Sorter(app, prefs, marks, viewModelScope, { roots }, { msg -> toast(msg) })
+    val updates = UpdateManager(app, prefs, viewModelScope) { msg -> toast(msg) }
     val player = PlayerState(app)
     var playInApp by mutableStateOf(prefs.getBoolean("play_in_app", true))
     var docFilter by mutableStateOf(DocFilter.All)
@@ -346,6 +347,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
         roots = Fs.roots(app)
         if (dir == null) dir = roots.firstOrNull()?.dir
         reload()
+        updates.autoCheckIfDue()
         val days = trashDays
         if (days > 0) {
             val rs = roots
