@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
@@ -74,6 +75,9 @@ fun SettingsScreen(vm: FmViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         SettingsHeader("Update")
         UpdateSettings(vm.updates)
+
+        SettingsHeader("Rechte")
+        OptionRowWide(Icons.Default.Security, "Rechte prüfen (Dateien, Medien, Updates)") { vm.openRights() }
 
         SettingsHeader("Beim Öffnen der App")
         ChipLine(

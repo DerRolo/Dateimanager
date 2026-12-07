@@ -153,6 +153,27 @@ class UpdateManager(
 
     var releases by mutableStateOf<List<AppRelease>>(emptyList())
         private set
+
+    /** Fehlermeldung beim Herunterladen/Installieren (Dialog mit "Im Browser öffnen"). */
+    var failure by mutableStateOf<String?>(null)
+        private set
+
+    fun clearFailure() {
+        failure = null
+    }
+
+    /** Ausweg: neueste Version im Browser herunterladen. */
+    fun openInBrowser() {
+        failure = null
+        try {
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/$repo/releases/latest"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            toast("Kein Browser gefunden")
+        }
+    }
     var checking by mutableStateOf(false)
         private set
     var status by mutableStateOf("")
@@ -276,6 +297,14 @@ class UpdateManager(
             toast("Bitte „Aus dieser Quelle zulassen“ einschalten und dann erneut auf Installieren tippen")
             return
         }
+        // Genug freier Speicher? (APK + Puffer für die Installation)
+        val need = (if (r.apkSize > 0) r.apkSize * 2 else 40L * 1024 * 1024) + 20L * 1024 * 1024
+        val free = app.cacheDir.usableSpace
+        if (free in 1 until need) {
+            failure = "Zu wenig freier Speicher: ${Fs.formatSize(free)} frei, etwa ${Fs.formatSize(need)} nötig. " +
+                "Lösche ein paar Dateien (z. B. im Ausmisten) oder lade die App im Browser herunter."
+            return
+        }
         job?.cancel()
         downloading = r
         progress = 0f
@@ -295,7 +324,10 @@ class UpdateManager(
             downloading = null
             if (wasCancelled) return@launch
             res.onSuccess { startInstall(dest) }
-                .onFailure { e -> toast("Download fehlgeschlagen" + (e.message?.let { ": $it" } ?: "")) }
+                .onFailure { e ->
+                    failure = "Download fehlgeschlagen" + (e.message?.let { ": $it" } ?: "") +
+                        ". Du kannst die neueste Version auch im Browser herunterladen."
+                }
             } finally {
                 BgTasks.end(task)
             }
@@ -316,7 +348,7 @@ class UpdateManager(
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         } catch (e: Exception) {
-            toast("Installation konnte nicht gestartet werden")
+            failure = "Die Installation konnte nicht gestartet werden. Lade die App im Browser herunter und installiere sie von dort."
         }
     }
 }

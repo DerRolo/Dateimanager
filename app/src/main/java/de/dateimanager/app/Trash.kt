@@ -28,8 +28,11 @@ object Trash {
     private fun writeIndex(root: Root, list: List<Entry>) {
         val d = trashDir(root)
         d.mkdirs()
-        val nm = File(d, ".nomedia")
-        if (!nm.exists()) nm.createNewFile()
+        try {
+            val nm = File(d, ".nomedia")
+            if (!nm.exists()) nm.createNewFile()
+        } catch (e: Exception) {
+        }
         File(d, INDEX).writeText(list.joinToString("\n") { it.id + "\t" + it.orig + "\t" + it.at })
     }
 
@@ -39,18 +42,33 @@ object Trash {
         for (root in roots) {
             val mine = files.filter { it.path.startsWith(root.dir.path + "/") }
             if (mine.isEmpty()) continue
-            val idx = readIndex(root)
-            val dir = trashDir(root)
-            dir.mkdirs()
-            for (f in mine) {
-                val id = System.currentTimeMillis().toString() + "_" + (Math.random() * 100000).toInt()
-                val target = File(dir, id + "_" + f.name)
-                if (f.renameTo(target)) {
-                    idx.add(Entry(id, f.path, System.currentTimeMillis()))
-                    res.add(target.path)
+            // Wo die App nicht schreiben darf (z. B. SD-Karte), schlägt das fehl – dann einfach nichts verschieben
+            try {
+                val idx = readIndex(root)
+                val dir = trashDir(root)
+                dir.mkdirs()
+                if (!dir.isDirectory) continue
+                var moved = 0
+                for (f in mine) {
+                    val id = System.currentTimeMillis().toString() + "_" + (Math.random() * 100000).toInt()
+                    val target = File(dir, id + "_" + f.name)
+                    try {
+                        if (f.renameTo(target)) {
+                            idx.add(Entry(id, f.path, System.currentTimeMillis()))
+                            res.add(target.path)
+                            moved++
+                        }
+                    } catch (e: Exception) {
+                    }
                 }
+                if (moved > 0) {
+                    try {
+                        writeIndex(root, idx)
+                    } catch (e: Exception) {
+                    }
+                }
+            } catch (e: Exception) {
             }
-            writeIndex(root, idx)
         }
         return res
     }

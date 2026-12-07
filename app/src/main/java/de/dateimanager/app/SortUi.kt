@@ -103,6 +103,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.height
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -114,6 +117,9 @@ private val SORT_GREEN = Color(0xFF43A047)
 private val SORT_AMBER = Color(0xFFFFA000)
 private val SORT_GREY = Color(0xFF757575)
 private val SORT_DARKRED = Color(0xFFB71C1C)
+
+/** Maximale Kantenlänge der Kartenbilder – kleiner auf Handys mit wenig Arbeitsspeicher. */
+private val CARD_MAX = if (Sorter.LOW_MEMORY) 1080 else 1600
 
 private class CardMotion {
     val x = Animatable(0f)
@@ -153,9 +159,26 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
     var swapped by remember(top?.path) { mutableStateOf(false) }
     val topPartner = top?.let { s.pairPartner(it.path) }
     var showFilter by remember { mutableStateOf(false) }
+
+    // Android-Abfrage "Zulassen?" (Löschen/Wiederherstellen ohne eigenes Schreibrecht)
+    var launchedId by remember { mutableStateOf(-1L) }
+    val sysLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        s.onSystemResult(launchedId, res.resultCode == Activity.RESULT_OK)
+    }
+    val sysReq = s.systemRequest
+    LaunchedEffect(sysReq?.id) {
+        if (sysReq != null) {
+            launchedId = sysReq.id
+            try {
+                sysLauncher.launch(IntentSenderRequest.Builder(sysReq.sender).build())
+            } catch (e: Exception) {
+                s.onSystemResult(sysReq.id, false)
+            }
+        }
+    }
     val ctx = LocalContext.current
     // Vorladen: nächste Karten und das Partnerbild in Kartengröße (für sofortiges Tauschen)
-    val ahead = win.drop(1).take(4).map { it.path } + listOfNotNull(topPartner)
+    val ahead = win.drop(1).take(if (Sorter.LOW_MEMORY) 2 else 4).map { it.path } + listOfNotNull(topPartner)
     LaunchedEffect(ahead, area) {
         if (area.width > 0) for (p in ahead) loader.enqueue(cardRequest(ctx, p, area))
     }
@@ -244,7 +267,24 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
             }
         }
 
-        if (s.progressText.isNotEmpty()) {
+        if (s.waitingPermission.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${s.waitingPermission.size} warten auf deine Erlaubnis zum Löschen",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { s.cancelWaiting() }) { Text("Behalten") }
+                if (Perms.manageMediaSupported) {
+                    TextButton(onClick = { vm.openRights() }) { Text("Immer") }
+                }
+                Button(onClick = { s.requestPermissionDelete() }) { Text("Erlauben") }
+            }
+        } else if (s.progressText.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -378,7 +418,7 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
             val fb = s.feedback
             if (fb != null) {
                 LaunchedEffect(fb.id) {
-                    delay(3500)
+                    delay(if (fb.action != null) 8000 else 3500)
                     s.clearFeedback(fb.id)
                 }
                 Row(
@@ -396,7 +436,12 @@ fun SortScreen(vm: FmViewModel, loader: ImageLoader, onPreview: (String) -> Unit
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (fb.canUndo) {
+                    if (fb.action != null) {
+                        TextButton(onClick = {
+                            s.clearFeedback(fb.id)
+                            s.requestPermissionDelete()
+                        }) { Text(fb.action) }
+                    } else if (fb.canUndo) {
                         TextButton(onClick = {
                             s.clearFeedback(fb.id)
                             s.undo()
@@ -835,7 +880,7 @@ private fun BlockingDialog(s: Sorter) {
 private fun cardRequest(ctx: Context, path: String, px: IntSize): ImageRequest =
     ImageRequest.Builder(ctx)
         .data(File(path))
-        .size(px.width.coerceIn(1, 1600), px.height.coerceIn(1, 1600))
+        .size(px.width.coerceIn(1, CARD_MAX), px.height.coerceIn(1, CARD_MAX))
         .scale(Scale.FIT)
         .crossfade(false)
         .build()

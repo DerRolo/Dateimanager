@@ -2,8 +2,12 @@ package de.dateimanager.app
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.content.IntentSender
+import android.net.Uri
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
@@ -33,7 +37,10 @@ enum class SortVerdict { Keep, Later }
 enum class SortAction { Keep, Later, Delete, DeleteBoth }
 
 /** Rückmeldung oben im Ausmisten (mit "Rückgängig"). */
-class SortFeedback(val id: Long, val text: String, val argb: Long, val canUndo: Boolean)
+class SortFeedback(val id: Long, val text: String, val argb: Long, val canUndo: Boolean, val action: String? = null)
+
+/** Offene Android-Abfrage ("Zulassen?") – wird von der Oberfläche gestartet. */
+class SystemRequest(val id: Long, val sender: IntentSender, val trash: Boolean, val items: List<FileItem>, val uris: List<Uri>)
 
 enum class SortMode(val label: String) {
     Suggest("Vorschläge"), Open("Alle offen"), Later("Später"), Kept("Behalten")
@@ -76,7 +83,13 @@ enum class SortSource(val label: String) {
 /** Löschvorschlag. partner = das Bild, das bei "Doppelt"/"Ähnlich" behalten werden soll. */
 data class Suggestion(val reason: SortReason, val partner: String? = null)
 
-private class SortStep(val items: List<FileItem>, val prev: List<SortVerdict?>, val trash: List<String>?)
+private class SortStep(
+    val items: List<FileItem>,
+    val prev: List<SortVerdict?>,
+    val trash: List<String>?,
+    /** Über Android gelöscht (Android-Papierkorb): zum Zurückholen braucht es wieder eine Erlaubnis. */
+    val systemUris: List<Uri>? = null
+)
 
 private class SortOpts(val dark: Boolean, val dup: Boolean, val blur: Boolean, val shots: Boolean)
 
@@ -98,7 +111,9 @@ class Sorter(
         /** Wenige Hintergrund-Threads mit niedriger Priorität, damit die Oberfläche flüssig bleibt. */
         /** Ab so vielen ungeprüften Bildern wird die App während der Prüfung gesperrt. */
         private const val BLOCK_MIN = 150
-        private val WORKERS = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 3)
+        /** Wenig Arbeitsspeicher (z. B. ältere/kleine Handys): sparsamer arbeiten. */
+        val LOW_MEMORY: Boolean = Runtime.getRuntime().maxMemory() < 260L * 1024 * 1024
+        private val WORKERS = if (LOW_MEMORY) 1 else (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 3)
         private val bg: CoroutineDispatcher = Executors.newFixedThreadPool(WORKERS) { r ->
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -180,8 +195,113 @@ class Sorter(
         private set
     private var feedbackId = 0L
 
-    private fun say(text: String, argb: Long, undo: Boolean = true) {
-        feedback = SortFeedback(++feedbackId, text, argb, undo)
+    private fun say(text: String, argb: Long, undo: Boolean = true, action: String? = null) {
+        feedback = SortFeedback(++feedbackId, text, argb, undo, action)
+    }
+
+    // ---------- Löschen mit Android-Erlaubnis (Ordner ohne Schreibrecht, z. B. SD-Karte) ----------
+
+    /** Bilder, die gelöscht werden sollen, aber auf deine Erlaubnis warten. */
+    var waitingPermission by mutableStateOf<List<FileItem>>(emptyList())
+        private set
+    var systemRequest by mutableStateOf<SystemRequest?>(null)
+        private set
+    private var requestId = 0L
+
+    /** "Erlauben" gedrückt: eine Android-Abfrage für alle wartenden Bilder. */
+    fun requestPermissionDelete() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val list = waitingPermission
+        if (list.isEmpty() || systemRequest != null) return
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val m: Map<String, Uri> =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) SystemTrash.urisFor(app, list.map { it.path }) else emptyMap()
+                val found = list.filter { m[it.path] != null }
+                val uris = found.mapNotNull { m[it.path] }
+                val sender: IntentSender? =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) SystemTrash.request(app, uris, true) else null
+                Triple(found, uris, sender)
+            }
+            val sender = res.third
+            if (sender == null) {
+                cancelWaiting()
+                toast("Android erlaubt das Löschen dieser Dateien nicht")
+                return@launch
+            }
+            // Was Android nicht kennt, kann auch so nicht gelöscht werden
+            val missing = list.filter { f -> res.first.none { it.path == f.path } }
+            if (missing.isNotEmpty()) restoreHidden(missing.map { it.path })
+            systemRequest = SystemRequest(++requestId, sender, true, res.first, res.second)
+        }
+    }
+
+    /** Antwort von Android auf die Abfrage. */
+    fun onSystemResult(id: Long, ok: Boolean) {
+        val r = systemRequest ?: return
+        if (r.id != id) return
+        systemRequest = null
+        val paths = r.items.map { it.path }.toSet()
+        if (r.trash) {
+            waitingPermission = waitingPermission.filter { it.path !in paths }
+            if (ok) {
+                items = items.filter { it.path !in paths }
+                hidden = hidden - paths
+                if (verdicts.keys.any { it in paths }) {
+                    verdicts = verdicts - paths
+                    saveVerdicts()
+                }
+                deletedCount += r.items.size
+                freedBytes += r.items.sumOf { it.size }
+                push(SortStep(r.items, r.items.map { null }, null, r.uris))
+                say(
+                    (if (r.items.size == 1) "In den Android-Papierkorb" else "${r.items.size} in den Android-Papierkorb"),
+                    0xFFE53935
+                )
+            } else {
+                restoreHidden(paths.toList())
+                say("Nicht gelöscht", 0xFF757575, undo = false)
+            }
+            // Inzwischen weitere gesammelt? Bei erlaubtem "Medien verwalten" gleich weiter
+            if (waitingPermission.isNotEmpty() && autoAllowed()) requestPermissionDelete()
+        } else if (ok) {
+            items = (items + r.items).distinctBy { it.path }.sortedByDescending { it.modified }
+            unmarkGone(paths)
+            front = r.items.lastOrNull()?.path
+            deletedCount = (deletedCount - r.items.size).coerceAtLeast(0)
+            say("Zurückgeholt", 0xFF1E88E5, undo = false)
+        }
+    }
+
+    /** "Medien verwalten" ist erlaubt: Android-Abfragen laufen ohne Dialog durch. */
+    fun autoAllowed(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MediaStore.canManageMedia(app)
+
+    /** Wartende Bilder wieder anzeigen (Abbruch). */
+    fun cancelWaiting() {
+        restoreHidden(waitingPermission.map { it.path })
+        waitingPermission = emptyList()
+    }
+
+    private fun restoreHidden(paths: List<String>) {
+        hidden = hidden - paths.toSet()
+        unmarkGone(paths)
+    }
+
+    /** Rückgängig für Android-Papierkorb: Android fragt "Wiederherstellen?". */
+    private fun requestUntrash(step: SortStep) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val uris = step.systemUris ?: return
+        scope.launch {
+            val sender = withContext(Dispatchers.IO) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) SystemTrash.request(app, uris, false) else null
+            }
+            if (sender == null) {
+                toast("Wiederherstellen über Android nicht möglich")
+                return@launch
+            }
+            systemRequest = SystemRequest(++requestId, sender, false, step.items, uris)
+        }
     }
 
     fun clearFeedback(id: Long) {
@@ -749,8 +869,15 @@ class Sorter(
         pendingDeletes++
         scope.launch {
             val res = withContext(Dispatchers.IO) {
-                val trashed = Trash.moveToTrashGetPaths(roots(), ok.map { File(it.path) })
-                Fs.scan(app, paths)
+                val trashed = try {
+                    Trash.moveToTrashGetPaths(roots(), ok.map { File(it.path) })
+                } catch (e: Exception) {
+                    emptyList<String>()
+                }
+                try {
+                    Fs.scan(app, paths)
+                } catch (e: Exception) {
+                }
                 val gone = HashSet<String>()
                 for (p in paths) if (!File(p).exists()) gone.add(p)
                 Pair(trashed, gone)
@@ -758,9 +885,34 @@ class Sorter(
             val gone = res.second
             val failed = paths.filter { it !in gone }
             if (failed.isNotEmpty()) {
-                hidden = hidden - failed.toSet()
-                unmarkGone(failed)
-                toast("${failed.size} konnten nicht verschoben werden")
+                // Festhalten, welche Ordner betroffen sind (Fehler-Protokoll)
+                HangWatch.note("Löschen ohne Schreibrecht", failed.map { p ->
+                    val parent = File(p).parentFile
+                    p + "  (Ordner beschreibbar: " + (parent?.canWrite() ?: false) + ")"
+                })
+                if (SystemTrash.supported) {
+                    // Nicht zurück in den Stapel: warten auf deine Erlaubnis (ein Tipp für alle)
+                    val failedItems = ok.filter { it.path in failed }
+                    val known = waitingPermission.map { it.path }.toSet()
+                    waitingPermission = waitingPermission + failedItems.filter { it.path !in known }
+                    val n = waitingPermission.size
+                    if (autoAllowed()) {
+                        // "Medien verwalten" erlaubt: Android löscht ohne Nachfrage
+                        requestPermissionDelete()
+                    } else {
+                        say(
+                            if (n == 1) "1 Bild braucht deine Erlaubnis" else "$n Bilder brauchen deine Erlaubnis",
+                            0xFFFFA000, undo = false, action = "Erlauben"
+                        )
+                    }
+                } else {
+                    restoreHidden(failed)
+                    toast(
+                        (if (failed.size == 1) "Konnte nicht gelöscht werden" else "${failed.size} konnten nicht gelöscht werden") +
+                            " – in diesem Ordner darf die App nichts verschieben"
+                    )
+                    say("Nicht gelöscht – kein Schreibrecht", 0xFF757575, undo = false)
+                }
             }
             if (gone.isNotEmpty()) {
                 val done = ok.filter { it.path in gone }
@@ -830,6 +982,12 @@ class Sorter(
             return
         }
         val step = steps.removeLastOrNull() ?: return
+        if (step.systemUris != null) {
+            // Über Android gelöscht: Android muss das Zurückholen erlauben
+            canUndo = steps.isNotEmpty()
+            requestUntrash(step)
+            return
+        }
         say("Zurückgeholt", 0xFF1E88E5, undo = false)
         canUndo = steps.isNotEmpty()
         unmarkGone(step.items.map { it.path })
@@ -848,8 +1006,11 @@ class Sorter(
         scope.launch {
             withContext(Dispatchers.IO) {
                 val restored = ArrayList<String>()
-                Trash.restore(roots(), t.toSet(), restored)
-                Fs.scan(app, restored)
+                try {
+                    Trash.restore(roots(), t.toSet(), restored)
+                    Fs.scan(app, restored)
+                } catch (e: Exception) {
+                }
             }
             val back = step.items.filter { File(it.path).exists() }
             if (back.isEmpty()) {

@@ -94,6 +94,17 @@ fun UpdateSettings(u: UpdateManager) {
 /** Pop-up, Versionsansicht und Download-Fortschritt – einmal global eingebunden. */
 @Composable
 fun UpdateHost(u: UpdateManager) {
+    val fail = u.failure
+    if (fail != null) {
+        AlertDialog(
+            onDismissRequest = { u.clearFailure() },
+            icon = { Icon(Icons.Default.SystemUpdate, null) },
+            title = { Text("Update nicht möglich") },
+            text = { Text(fail, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = { Button(onClick = { u.openInBrowser() }) { Text("Im Browser öffnen") } },
+            dismissButton = { TextButton(onClick = { u.clearFailure() }) { Text("Schließen") } }
+        )
+    }
     val p = u.prompt
     if (p != null) {
         AlertDialog(

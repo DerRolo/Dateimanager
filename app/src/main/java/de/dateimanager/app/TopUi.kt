@@ -131,7 +131,7 @@ private fun BellButton() {
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             DropdownMenuItem(
-                text = { Text("Hänger-Protokoll (${HangWatch.count})") },
+                text = { Text("Fehler-Protokoll (${HangWatch.count})") },
                 leadingIcon = { Icon(Icons.Default.BugReport, null) },
                 onClick = {
                     open = false
@@ -151,11 +151,11 @@ private fun HangDialog(onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.Default.BugReport, null) },
-        title = { Text("Hänger-Protokoll") },
+        title = { Text("Fehler-Protokoll") },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Text(
-                    if (text.isBlank()) "Keine Hänger aufgezeichnet." else text,
+                    if (text.isBlank()) "Keine Hänger oder Abstürze aufgezeichnet." else text,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
                     lineHeight = 13.sp
@@ -166,7 +166,7 @@ private fun HangDialog(onClose: () -> Unit) {
             TextButton(enabled = text.isNotBlank(), onClick = {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Dateimanager Hänger-Protokoll")
+                    putExtra(Intent.EXTRA_SUBJECT, "Dateimanager Fehler-Protokoll")
                     putExtra(Intent.EXTRA_TEXT, text)
                 }
                 ctx.startActivity(Intent.createChooser(send, "Protokoll teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

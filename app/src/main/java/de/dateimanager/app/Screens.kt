@@ -835,6 +835,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
     }
 
     UpdateHost(vm.updates)
+    if (vm.rightsOpen) RightsDialog { vm.closeRights() }
 
     val sortPath = sortPreviewPath
     if (sortPath != null) {

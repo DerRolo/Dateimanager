@@ -106,6 +106,20 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
     val marks = Marks(prefs)
     val sorter = Sorter(app, prefs, marks, viewModelScope, { roots }, { msg -> toast(msg) })
     val updates = UpdateManager(app, prefs, viewModelScope) { msg -> toast(msg) }
+
+    /** Rechte-Übersicht: beim ersten Start und nach jedem Update, solange etwas fehlt. */
+    var rightsOpen by mutableStateOf(
+        prefs.getInt("rights_seen", 0) != BuildConfig.VERSION_CODE && !Perms.allGranted(app)
+    )
+
+    fun openRights() {
+        rightsOpen = true
+    }
+
+    fun closeRights() {
+        rightsOpen = false
+        prefs.edit().putInt("rights_seen", BuildConfig.VERSION_CODE).apply()
+    }
     val player = PlayerState(app)
     var playInApp by mutableStateOf(prefs.getBoolean("play_in_app", true))
     var docFilter by mutableStateOf(DocFilter.All)
