@@ -9,10 +9,11 @@ enum class Section(val title: String, val inTabs: Boolean = true) {
     Recordings("Aufnahmen", false), Settings("Einstellungen", false),
     Other("Sonstiges", false), Trash("Papierkorb", false),
     Downloads("Downloads", false), Screenshots("Screenshots", false),
-    Archives("Archive & Apps", false), Messenger("Messenger", false),
+    Archives("APK & Archive", false), Messenger("Messenger", false),
     Largest("Größte Dateien", false), Collections("Sammlungen", false),
     Locked("Gesperrt", false), Vault("Tresor", false), Cloud("Cloud", false),
-    Cleanup("Aufräumen", false), Search("Erweiterte Suche", false)
+    Cleanup("Aufräumen", false), Search("Erweiterte Suche", false),
+    Apps("Apps", false)
 }
 
 enum class SortBy(val label: String) { Name("Name"), Date("Datum"), Size("Größe"), Duration("Länge") }
@@ -95,7 +96,7 @@ data class VolumeStats(
 }
 
 enum class OtherFilter(val label: String) {
-    All("Alle"), Media("Bilder & Videos ohne Galerie"), Apps("Apps & Archive"),
+    All("Alle"), Media("Bilder & Videos ohne Galerie"), Apps("APK & Archive"),
     Backups("Backups & Datenbanken"), Calendar("Kalender & Kontakte"), Rest("Sonstige");
 
     fun matches(item: FileItem): Boolean = this == All || classifyPath(item.path) == this

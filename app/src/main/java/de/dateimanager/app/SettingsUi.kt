@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Brightness2
@@ -64,6 +65,7 @@ fun sectionIcon(s: Section): ImageVector = when (s) {
     Section.Storage -> Icons.Default.PieChart
     Section.More -> Icons.Default.Apps
     Section.Settings -> Icons.Default.Settings
+    Section.Apps -> Icons.Default.Android
     else -> Icons.Default.Folder
 }
 
@@ -77,7 +79,7 @@ fun SettingsScreen(vm: FmViewModel) {
         UpdateSettings(vm.updates)
 
         SettingsHeader("Rechte")
-        OptionRowWide(Icons.Default.Security, "Rechte prüfen (Dateien, Medien, Updates)") { vm.openRights() }
+        OptionRowWide(Icons.Default.Security, "Rechte prüfen (Dateien, Medien, Apps, Updates)") { vm.openRights() }
 
         SettingsHeader("Beim Öffnen der App")
         ChipLine(

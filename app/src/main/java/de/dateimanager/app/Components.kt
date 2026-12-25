@@ -701,8 +701,9 @@ fun StorageScreen(vm: FmViewModel) {
         if (vm.storage.isEmpty() && !vm.loading) {
             Text("Keine Speicherdaten verfügbar.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        vm.storage.forEach { v ->
-            VolumeCard(v) { sec, f ->
+        vm.storage.forEachIndexed { index, v ->
+            // Installierte Apps liegen im internen Speicher (erster Eintrag)
+            VolumeCard(v, index == 0, vm.appsBytes) { sec, f ->
                 if (f != null) vm.openOther(f) else vm.selectSection(sec)
             }
         }
@@ -717,22 +718,25 @@ private fun pct(part: Long, total: Long): String {
 }
 
 @Composable
-fun VolumeCard(v: VolumeStats, onOpen: (Section, OtherFilter?) -> Unit) {
-    val segs = listOf(
+fun VolumeCard(v: VolumeStats, internal: Boolean, appsBytes: Long?, onOpen: (Section, OtherFilter?) -> Unit) {
+    val installed = if (internal) (appsBytes ?: 0L) else 0L
+    val base = listOf(
         Triple("Bilder", Color(0xFF43A047), v.images),
         Triple("Videos", Color(0xFF8E24AA), v.videos),
         Triple("Musik", Color(0xFFE53935), v.music),
         Triple("Aufnahmen", Color(0xFF00897B), v.recordings),
         Triple("Dokumente", Color(0xFF1E88E5), v.docs),
-        Triple("Apps & Archive", Color(0xFF6D4C41), v.apps),
+        Triple("APK & Archive", Color(0xFF6D4C41), v.apps),
         Triple("Backups & Datenbanken", Color(0xFFFB8C00), v.backups),
-        Triple("Sonstiges", Color(0xFF757575), v.other)
+        Triple("System & Sonstiges", Color(0xFF757575), (v.other - installed).coerceAtLeast(0L))
     )
-    val targets = listOf<Pair<Section, OtherFilter?>>(
+    val baseTargets = listOf<Pair<Section, OtherFilter?>>(
         Pair(Section.Images, null), Pair(Section.Videos, null), Pair(Section.Music, null),
         Pair(Section.Recordings, null), Pair(Section.Docs, null), Pair(Section.Archives, null),
         Pair(Section.Other, OtherFilter.Backups), Pair(Section.Other, OtherFilter.All)
     )
+    val segs = if (internal) listOf(Triple("Installierte Apps", Color(0xFF00ACC1), installed)) + base else base
+    val targets = if (internal) listOf(Pair<Section, OtherFilter?>(Section.Apps, null)) + baseTargets else baseTargets
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(v.name, style = MaterialTheme.typography.titleMedium)
@@ -761,9 +765,10 @@ fun VolumeCard(v: VolumeStats, onOpen: (Section, OtherFilter?) -> Unit) {
                     Box(Modifier.size(12.dp).background(color, CircleShape))
                     Spacer(Modifier.size(12.dp))
                     Text(label, Modifier.weight(1f))
-                    Text(Fs.formatSize(bytes))
+                    val unknown = internal && i == 0 && appsBytes == null
+                    Text(if (unknown) "Antippen" else Fs.formatSize(bytes))
                     Text(
-                        pct(bytes, v.total),
+                        if (unknown) "" else pct(bytes, v.total),
                         Modifier.width(56.dp),
                         textAlign = TextAlign.End,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -771,7 +776,7 @@ fun VolumeCard(v: VolumeStats, onOpen: (Section, OtherFilter?) -> Unit) {
                 }
             }
             Text(
-                "„Sonstiges“ enthält Systemdaten und App-Daten, die Android nicht einzeln anzeigt, sowie Bilder und Videos ohne Galerie-Eintrag. Tippe darauf, um die sichtbaren Dateien zu sortieren.",
+                "„System & Sonstiges“ enthält Android selbst und Dateien ohne eigene Kategorie. Tippe darauf, um die sichtbaren Dateien zu sortieren.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1146,7 +1151,8 @@ fun MoreScreen(hiddenTabs: Set<Section>, onOpen: (Section, OtherFilter?) -> Unit
             MoreEntry(Icons.Default.Smartphone, "Screenshots", "", Section.Screenshots),
             MoreEntry(Icons.Default.ChatBubble, "Messenger", "", Section.Messenger),
             MoreEntry(Icons.Default.Mic, "Aufnahmen", "", Section.Recordings),
-            MoreEntry(Icons.Default.FolderZip, "Archive & Apps", "", Section.Archives),
+            MoreEntry(Icons.Default.Android, "Apps", "", Section.Apps),
+            MoreEntry(Icons.Default.FolderZip, "APK & Archive", "", Section.Archives),
             MoreEntry(Icons.Default.Storage, "Größte Dateien", "", Section.Largest),
             MoreEntry(Icons.Default.CleaningServices, "Aufräumen", "", Section.Cleanup),
             MoreEntry(Icons.Default.Search, "Suche", "", Section.Search),

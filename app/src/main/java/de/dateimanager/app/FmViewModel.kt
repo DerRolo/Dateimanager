@@ -95,6 +95,10 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
     var selected by mutableStateOf<Set<String>>(emptySet())
     var clip by mutableStateOf<Clip?>(null)
     var storage by mutableStateOf<List<VolumeStats>>(emptyList())
+    /** Summe aller installierten Apps (null = noch nicht bekannt oder Recht fehlt). */
+    var appsBytes by mutableStateOf<Long?>(null)
+    /** Zählt bei "Aktualisieren" hoch, damit die App-Liste neu lädt. */
+    var appsTick by mutableStateOf(0)
     var subMode by mutableStateOf(defaultSubMode(startSection))
     var albumDir by mutableStateOf<String?>(null)
     var dupResults by mutableStateOf<Map<Section, List<DupGroup>>>(emptyMap())
@@ -210,7 +214,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildRows(): List<Row> {
         if (section == Section.Storage || section == Section.More || section == Section.Cloud ||
-            section == Section.Sort || section == Section.Settings
+            section == Section.Sort || section == Section.Settings || section == Section.Apps
         ) return emptyList()
         var list = items
         if (section == Section.Docs && docFilter != DocFilter.All) list = list.filter { docFilter.matches(it.ext) }
@@ -383,6 +387,11 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
             sorter.open()
             return
         }
+        if (section == Section.Apps) {
+            loading = false
+            appsTick++
+            return
+        }
         val s = section
         val q = query.trim()
         val d = dir
@@ -413,6 +422,10 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
             if ((s == Section.Browse && q.isNotEmpty()) || s == Section.Search) delay(300)
             if (s == Section.Storage) {
                 storage = withContext(Dispatchers.IO) { Fs.storageStats(app, rs) }
+                loading = false
+                appsBytes = withContext(Dispatchers.IO) {
+                    if (Apps.hasUsageAccess(app)) Apps.load(app).sumOf { it.total } else null
+                }
             } else {
                 val res = withContext(Dispatchers.IO) {
                     when (s) {
@@ -422,7 +435,7 @@ class FmViewModel(application: Application) : AndroidViewModel(application) {
                             else Fs.search(d, q, hidden) { isActive }
                         }
                         Section.Trash -> Trash.list(rs)
-                        Section.More, Section.Cloud, Section.Settings, Section.Sort -> emptyList<FileItem>()
+                        Section.More, Section.Cloud, Section.Settings, Section.Sort, Section.Apps -> emptyList<FileItem>()
                         Section.Vault -> if (vaultOpen) Vault.list(rs) else emptyList<FileItem>()
                         Section.Cleanup -> Cleanup.find(app, rs, cf) { isActive }
                         Section.Search -> Fs.advanced(app, aq, at, asz, aa)

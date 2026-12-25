@@ -137,7 +137,7 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
     val swipeOn = vm.swipeLists && !selMode && !inTrash && vm.section != Section.Vault
     val tabs = vm.tabs
     val noTools = vm.section == Section.Storage || vm.section == Section.More || vm.section == Section.Cloud ||
-        vm.section == Section.Sort || vm.section == Section.Settings
+        vm.section == Section.Sort || vm.section == Section.Settings || vm.section == Section.Apps
     var dialog by remember { mutableStateOf<Dlg?>(null) }
     var pdfPath by rememberSaveable { mutableStateOf<String?>(null) }
     var docPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -495,6 +495,8 @@ fun FileManagerApp(vm: FmViewModel = viewModel()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (vm.section == Section.Storage) {
                 StorageScreen(vm)
+            } else if (vm.section == Section.Apps) {
+                AppsScreen(vm)
             } else if (vm.section == Section.More) {
                 MoreScreen(vm.hiddenTabs) { sec, f -> if (f != null) vm.openOther(f) else vm.selectSection(sec) }
             } else if (vm.section == Section.Sort) {

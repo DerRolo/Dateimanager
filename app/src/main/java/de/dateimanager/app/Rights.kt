@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
@@ -74,7 +75,7 @@ object Perms {
     /** Updates selbst installieren. */
     fun installs(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()
 
-    fun allGranted(ctx: Context): Boolean = allFiles(ctx) && manageMedia(ctx) && installs(ctx)
+    fun allGranted(ctx: Context): Boolean = allFiles(ctx) && manageMedia(ctx) && installs(ctx) && Apps.hasUsageAccess(ctx)
 
     private fun open(ctx: Context, action: String, withPackage: Boolean) {
         try {
@@ -129,7 +130,8 @@ fun RightsDialog(onClose: () -> Unit) {
     val files = Perms.allFiles(ctx) || t < 0
     val media = Perms.manageMedia(ctx)
     val installs = Perms.installs(ctx)
-    val all = files && media && installs
+    val usage = Apps.hasUsageAccess(ctx)
+    val all = files && media && installs && usage
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -161,6 +163,10 @@ fun RightsDialog(onClose: () -> Unit) {
                         "Bilder und Videos überall löschen – auch auf der SD-Karte – ohne jedes Mal „Zulassen?“", media
                     ) { Perms.openManageMedia(ctx) }
                 }
+                RightRow(
+                    Icons.Default.Android, "Nutzungsdaten",
+                    "Speicherverbrauch der installierten Apps anzeigen", usage
+                ) { Apps.openUsageAccess(ctx) }
                 RightRow(
                     Icons.Default.SystemUpdate, "Updates installieren",
                     "Neue Versionen direkt aus der App installieren", installs

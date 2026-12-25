@@ -27,6 +27,14 @@ Reiter **Ausmisten**: Bilder einzeln als Karte.
   Danach nur noch neue Bilder – die aber mit allen alten verglichen werden.
 - **Vollbild** (Symbol links oben): blendet Kopfzeile, Reiter und Systemleisten aus. Zurück-Taste beendet das Vollbild.
 
+## Apps verwalten
+**Speicher → Installierte Apps** (oder **Mehr → Apps**): alle installierten Apps mit App-, Daten- und Cache-Größe,
+sortierbar nach Größe, Cache, Daten, „lange nicht benutzt“ und Name.
+- Antippen: App öffnen, deinstallieren oder zur Android-App-Info (Beenden erzwingen, Cache leeren, Daten löschen).
+  Diese drei Aktionen erlaubt Android anderen Apps nicht direkt.
+- **Caches aller Apps leeren** (ab Android 11): leert die externen App-Caches in einem Schritt.
+- Für die Größen braucht die App „Zugriff auf Nutzungsdaten“.
+
 ## Schnelles Laden
 Listen (Kürzlich, Bilder, Musik, Ordner, Ausmisten …) werden zwischengespeichert: beim Öffnen sofort sichtbar,
 die aktuelle Liste lädt still im Hintergrund nach.
